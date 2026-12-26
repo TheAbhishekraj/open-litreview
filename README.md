@@ -66,6 +66,33 @@ All project records are stored in browser IndexedDB. Use **Export backup** to
 download a JSON backup and **Import** to restore or merge records by ID. Keep
 your own backup copies; clearing browser storage removes local review data.
 
+## Optional Google Drive Cloud Sync
+
+Google Drive sync is **100% optional** and runs purely in the browser (zero
+server, ₹0 hosting cost). OpenLitReview continues to use local IndexedDB by
+default without requiring sign-in.
+
+To enable Cloud Sync and the Step 04 Drive PDF Picker:
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or
+   select a project.
+2. Enable **Google Drive API** and **Google Picker API**.
+3. Create an **OAuth 2.0 Web Client ID** (Credentials → Create Credentials →
+   OAuth client ID → Web application).
+4. Add both **Authorized JavaScript origins**:
+   - `https://theabhishekraj.github.io`
+   - `http://localhost:5173`
+5. (Optional) Create an API Key restricted to the Google Picker API and your
+   HTTP referrers if you want the native Google Picker UI.
+6. In OpenLitReview, open **Settings → Cloud Sync (Google Drive — Optional)**,
+   paste your **Google OAuth 2.0 Web Client ID** (and optional **Picker API
+   Key**), and click **Connect Google Drive**.
+
+For self-hosted builds, you may also set `VITE_GOOGLE_CLIENT_ID` and
+`VITE_GOOGLE_API_KEY` at build time. The app uses the minimal
+`https://www.googleapis.com/auth/drive.file` scope and keeps the OAuth access
+token **in memory only** (never persisted to `localStorage` or IndexedDB).
+
 ## Cite OpenLitReview
 
 The repository includes a machine-readable [`CITATION.cff`](./CITATION.cff).

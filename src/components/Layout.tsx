@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -7,6 +7,8 @@ import {
   Check,
   ChevronDown,
   ClipboardList,
+  Cloud,
+  CloudOff,
   Copy,
   FileCheck2,
   FileSearch,
@@ -18,6 +20,7 @@ import {
   Menu,
   PencilLine,
   Quote,
+  RefreshCw,
   Settings2,
   Sparkles,
   ShieldCheck,
@@ -25,6 +28,20 @@ import {
 } from "lucide-react";
 import { db, type BackupData, type BackupTable, type PaperRecord } from "../db/schema";
 import { exportShowcaseBundle } from "../lib/demoProject";
+import {
+  connectGoogleDrive,
+  disconnectGoogleDrive,
+  getDriveStatus,
+  getGoogleDriveSettings,
+  listBackupsFromDrive,
+  restoreBackupFromDrive,
+  saveBackupToDrive,
+  saveGoogleDriveSettings,
+  subscribeDriveStatus,
+  type DriveFileSummary,
+  type DriveStatus,
+  type GoogleDriveSettings,
+} from "../lib/googleDriveSync";
 import { getLlmSettings, saveLlmSettings, type LlmProvider, type LlmSettings } from "../lib/llm";
 
 const workflowSteps = [
@@ -93,11 +110,34 @@ export default function Layout({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [citeOpen, setCiteOpen] = useState(false);
   const [settings, setSettings] = useState(getLlmSettings);
+  const [driveSettings, setDriveSettings] = useState<GoogleDriveSettings>(getGoogleDriveSettings);
+  const [driveStatus, setDriveStatus] = useState<DriveStatus>(getDriveStatus);
+  const [cloudOpen, setCloudOpen] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [driveBackupsModalOpen, setDriveBackupsModalOpen] = useState(false);
+  const [driveBackups, setDriveBackups] = useState<DriveFileSummary[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [backupMessage, setBackupMessage] = useState("");
   const [backupError, setBackupError] = useState("");
   const importInput = useRef<HTMLInputElement>(null);
   const referenceInput = useRef<HTMLInputElement>(null);
+  const cloudMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const syncStatus = () => setDriveStatus(getDriveStatus());
+    return subscribeDriveStatus(syncStatus);
+  }, []);
+
+  useEffect(() => {
+    if (!cloudOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (cloudMenuRef.current && !cloudMenuRef.current.contains(event.target as Node)) {
+        setCloudOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [cloudOpen]);
 
   async function exportBackup() {
     setBackupMessage("");
@@ -170,6 +210,36 @@ export default function Layout({
     }
   }
 
+  async function applyBackupPayload(parsed: unknown, successMessage: string) {
+    if (!isBackup(parsed)) throw new Error("This file is not a valid OpenLitReview backup.");
+    await db.transaction(
+      "rw",
+      [
+        db.projects,
+        db.protocols,
+        db.papers,
+        db.intakeLogs,
+        db.screeningLogs,
+        db.extractions,
+        db.extractionColumns,
+        db.qualityRubrics,
+        db.qualityScores,
+      ],
+      async () => {
+        for (const table of backupTables) {
+          const rows = parsed.data[table] ?? [];
+          if (table === "papers") {
+            await db.papers.bulkPut(rows.map(normalizeImportedPaper));
+          } else {
+            await db.table(table).bulkPut(rows);
+          }
+        }
+      },
+    );
+    setBackupMessage(successMessage);
+    window.dispatchEvent(new CustomEvent("openlitreview:backup-imported"));
+  }
+
   async function importBackup(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -177,33 +247,7 @@ export default function Layout({
     setBackupError("");
     try {
       const parsed: unknown = JSON.parse(await file.text());
-      if (!isBackup(parsed)) throw new Error("This file is not a valid OpenLitReview backup.");
-      await db.transaction(
-        "rw",
-        [
-          db.projects,
-          db.protocols,
-          db.papers,
-          db.intakeLogs,
-          db.screeningLogs,
-          db.extractions,
-          db.extractionColumns,
-          db.qualityRubrics,
-          db.qualityScores,
-        ],
-        async () => {
-          for (const table of backupTables) {
-            const rows = parsed.data[table] ?? [];
-            if (table === "papers") {
-              await db.papers.bulkPut(rows.map(normalizeImportedPaper));
-            } else {
-              await db.table(table).bulkPut(rows);
-            }
-          }
-        },
-      );
-      setBackupMessage("Backup imported. Existing records with matching IDs were updated.");
-      window.dispatchEvent(new CustomEvent("openlitreview:backup-imported"));
+      await applyBackupPayload(parsed, "Backup imported. Existing records with matching IDs were updated.");
     } catch (error) {
       setBackupError(error instanceof Error ? error.message : "Could not import this backup.");
     } finally {
@@ -211,8 +255,57 @@ export default function Layout({
     }
   }
 
+  async function handleSaveToDrive() {
+    if (!projectId) return;
+    setCloudOpen(false);
+    setCloudBusy(true);
+    setBackupMessage("");
+    setBackupError("");
+    try {
+      const saved = await saveBackupToDrive(projectId);
+      setBackupMessage(`Saved backup to Google Drive: OpenLitReview/${saved.name}`);
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : "Could not save backup to Google Drive.");
+    } finally {
+      setCloudBusy(false);
+    }
+  }
+
+  async function handleOpenDriveRestore() {
+    setCloudOpen(false);
+    setCloudBusy(true);
+    setBackupMessage("");
+    setBackupError("");
+    try {
+      const files = await listBackupsFromDrive();
+      setDriveBackups(files);
+      setDriveBackupsModalOpen(true);
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : "Could not list backups from Google Drive.");
+    } finally {
+      setCloudBusy(false);
+    }
+  }
+
+  async function handleRestoreDriveBackup(file: DriveFileSummary) {
+    setCloudBusy(true);
+    setBackupMessage("");
+    setBackupError("");
+    try {
+      const parsed = await restoreBackupFromDrive(file.id);
+      await applyBackupPayload(parsed, `Restored "${file.name}" from Google Drive. Existing records with matching IDs were updated.`);
+      setDriveBackupsModalOpen(false);
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : "Could not restore backup from Google Drive.");
+    } finally {
+      setCloudBusy(false);
+    }
+  }
+
   function openSettings() {
     setSettings(getLlmSettings());
+    setDriveSettings(getGoogleDriveSettings());
+    setDriveStatus(getDriveStatus());
     setSettingsOpen(true);
   }
 
@@ -220,9 +313,10 @@ export default function Layout({
     event.preventDefault();
     try {
       saveLlmSettings(settings);
+      saveGoogleDriveSettings(driveSettings);
       setSettingsOpen(false);
     } catch (error) {
-      setBackupError(error instanceof Error ? error.message : "Could not save AI settings.");
+      setBackupError(error instanceof Error ? error.message : "Could not save settings.");
     }
   }
 
@@ -357,6 +451,76 @@ export default function Layout({
               <Quote size={14} />
               <span className="hidden lg:inline">Cite</span>
             </button>
+            <div className="relative" ref={cloudMenuRef}>
+              <button
+                aria-expanded={driveStatus.connected ? cloudOpen : undefined}
+                aria-label="Cloud Sync"
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[11px] font-semibold shadow-sm transition disabled:opacity-50 ${
+                  driveStatus.connected
+                    ? "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+                }`}
+                disabled={cloudBusy}
+                onClick={() => {
+                  if (driveStatus.connected) {
+                    setCloudOpen((open) => !open);
+                  } else {
+                    setBackupMessage("Optional: add a Google OAuth 2.0 Web Client ID in Settings to enable Drive Cloud Sync. Local IndexedDB works without sign-in.");
+                    openSettings();
+                  }
+                }}
+                title={driveStatus.connected ? "Google Drive Cloud Sync" : "Optional: configure Google Drive Cloud Sync in Settings"}
+                type="button"
+              >
+                {cloudBusy ? (
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                ) : driveStatus.connected ? (
+                  <Cloud size={14} />
+                ) : (
+                  <CloudOff size={14} />
+                )}
+                <span className="hidden lg:inline">Cloud Sync</span>
+                {driveStatus.connected && <ChevronDown size={12} />}
+              </button>
+              {driveStatus.connected && cloudOpen && (
+                <div className="absolute right-0 z-40 mt-2 w-60 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl shadow-slate-900/10">
+                  <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-sky-600">
+                    Google Drive connected
+                  </div>
+                  <button
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    disabled={!projectId || cloudBusy}
+                    onClick={() => void handleSaveToDrive()}
+                    type="button"
+                  >
+                    <Cloud size={14} className="text-sky-600" />
+                    Save backup to Drive
+                  </button>
+                  <button
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    disabled={cloudBusy}
+                    onClick={() => void handleOpenDriveRestore()}
+                    type="button"
+                  >
+                    <RefreshCw size={14} className="text-indigo-600" />
+                    Restore backup from Drive
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-600 hover:bg-rose-50"
+                    onClick={() => {
+                      disconnectGoogleDrive();
+                      setCloudOpen(false);
+                      setBackupMessage("Disconnected from Google Drive. Your local IndexedDB review is unchanged.");
+                    }}
+                    type="button"
+                  >
+                    <CloudOff size={14} />
+                    Disconnect
+                  </button>
+                </div>
+              )}
+            </div>
             <button className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-slate-300 hover:bg-slate-50" onClick={() => importInput.current?.click()} title="Import a full OpenLitReview backup (.json)">
               <ArrowUpFromLine size={14} />
               <span className="hidden md:inline">Import</span>
@@ -440,13 +604,24 @@ export default function Layout({
 
       {settingsOpen && (
         <SettingsModal
+          driveSettings={driveSettings}
+          driveStatus={driveStatus}
           onClose={() => setSettingsOpen(false)}
           onSave={saveSettings}
+          setDriveSettings={setDriveSettings}
           settings={settings}
           setSettings={setSettings}
         />
       )}
       {citeOpen && <CiteModal onClose={() => setCiteOpen(false)} />}
+      {driveBackupsModalOpen && (
+        <DriveBackupsModal
+          busy={cloudBusy}
+          files={driveBackups}
+          onClose={() => setDriveBackupsModalOpen(false)}
+          onRestore={(file) => void handleRestoreDriveBackup(file)}
+        />
+      )}
     </div>
   );
 }
@@ -530,28 +705,124 @@ function CiteModal({ onClose }: { onClose: () => void }) {
   );
 }
 
+function DriveBackupsModal({
+  busy,
+  files,
+  onClose,
+  onRestore,
+}: {
+  busy: boolean;
+  files: DriveFileSummary[];
+  onClose: () => void;
+  onRestore: (file: DriveFileSummary) => void;
+}) {
+  return (
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 backdrop-blur-[2px]"
+      onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <section
+        aria-labelledby="drive-backups-title"
+        aria-modal="true"
+        className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl shadow-slate-900/20"
+        role="dialog"
+      >
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <div>
+            <div className="mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-sky-600">Google Drive · OpenLitReview</div>
+            <h2 className="text-lg font-bold tracking-tight text-slate-900" id="drive-backups-title">Restore backup from Drive</h2>
+            <p className="mt-1 text-xs text-slate-500">Select a saved backup JSON to merge into your local IndexedDB workspace.</p>
+          </div>
+          <button aria-label="Close backups dialog" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100" onClick={onClose} type="button">
+            <X size={18} />
+          </button>
+        </div>
+        {files.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
+            No OpenLitReview backups were found in your Google Drive yet.
+          </div>
+        ) : (
+          <ul className="max-h-72 space-y-2 overflow-y-auto">
+            {files.map((file) => (
+              <li className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3" key={file.id}>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold text-slate-800">{file.name}</div>
+                  {file.modifiedTime && (
+                    <div className="mt-0.5 text-[11px] text-slate-400">
+                      Updated {new Date(file.modifiedTime).toLocaleString()}
+                    </div>
+                  )}
+                </div>
+                <button
+                  className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  disabled={busy}
+                  onClick={() => onRestore(file)}
+                  type="button"
+                >
+                  {busy ? "Restoring…" : "Restore"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="mt-5 flex justify-end">
+          <button className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50" onClick={onClose} type="button">
+            Close
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function SettingsModal({
+  driveSettings,
+  driveStatus,
   onClose,
   onSave,
+  setDriveSettings,
   settings,
   setSettings,
 }: {
+  driveSettings: GoogleDriveSettings;
+  driveStatus: DriveStatus;
   onClose: () => void;
   onSave: (event: FormEvent<HTMLFormElement>) => void;
+  setDriveSettings: Dispatch<SetStateAction<GoogleDriveSettings>>;
   settings: LlmSettings;
   setSettings: Dispatch<SetStateAction<LlmSettings>>;
 }) {
   const isOllama = settings.provider === "ollama";
+  const [driveConnecting, setDriveConnecting] = useState(false);
+  const [driveFeedback, setDriveFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+
+  async function handleConnectDrive() {
+    setDriveConnecting(true);
+    setDriveFeedback(null);
+    try {
+      saveGoogleDriveSettings(driveSettings);
+      await connectGoogleDrive();
+      setDriveFeedback({ tone: "ok", text: "Connected to Google Drive (access token kept in memory only)." });
+    } catch (error) {
+      setDriveFeedback({
+        tone: "err",
+        text: error instanceof Error ? error.message : "Could not connect to Google Drive.",
+      });
+    } finally {
+      setDriveConnecting(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 backdrop-blur-[2px]" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section aria-labelledby="settings-title" aria-modal="true" className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl shadow-slate-900/20 sm:p-7" role="dialog">
+      <section aria-labelledby="settings-title" aria-modal="true" className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl shadow-slate-900/20 sm:p-7" role="dialog">
         <div className="mb-6 flex items-start justify-between">
           <div>
             <div className="mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-indigo-600">Bring your own key</div>
-            <h2 className="text-xl font-bold tracking-tight text-slate-900" id="settings-title">AI assistant settings</h2>
+            <h2 className="text-xl font-bold tracking-tight text-slate-900" id="settings-title">Workspace settings</h2>
             <p className="mt-1 text-xs text-slate-500">Keys are stored in this browser only, never in your review database or backup.</p>
           </div>
-          <button aria-label="Close settings" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100" onClick={onClose}><X size={18} /></button>
+          <button aria-label="Close settings" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100" onClick={onClose} type="button"><X size={18} /></button>
         </div>
         <form className="space-y-4" onSubmit={onSave}>
           <label className="block">
@@ -593,6 +864,84 @@ function SettingsModal({
               {isOllama && <span className="mt-1.5 block text-[11px] text-slate-400">Ollama must allow browser requests from this app’s origin.</span>}
             </label>
           )}
+
+          <div className="border-t border-slate-200 pt-5">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-sky-600">Cloud Sync (Google Drive — Optional)</div>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  100% optional. Uses scope <code>drive.file</code> and keeps the OAuth token in memory only.
+                </p>
+              </div>
+              <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold ${driveStatus.connected ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
+                {driveStatus.connected ? "Connected" : "Not connected"}
+              </span>
+            </div>
+
+            <div className="mt-3 space-y-3">
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold text-slate-700">Google OAuth 2.0 Web Client ID</span>
+                <input
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  onChange={(event) => setDriveSettings((current) => ({ ...current, clientId: event.target.value }))}
+                  placeholder="1234567890-abc.apps.googleusercontent.com"
+                  type="text"
+                  value={driveSettings.clientId}
+                />
+                <span className="mt-1 block text-[10px] text-slate-400">
+                  Saved in localStorage. Falls back to <code>VITE_GOOGLE_CLIENT_ID</code> if left blank.
+                </span>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold text-slate-700">Google Picker API Key (optional)</span>
+                <input
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  onChange={(event) => setDriveSettings((current) => ({ ...current, apiKey: event.target.value }))}
+                  placeholder="AIza... (optional for native Google Picker)"
+                  type="password"
+                  value={driveSettings.apiKey}
+                />
+                <span className="mt-1 block text-[10px] text-slate-400">
+                  Falls back to <code>VITE_GOOGLE_API_KEY</code>. Without it, a built-in Drive PDF selector is used.
+                </span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {driveStatus.connected ? (
+                  <button
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                    onClick={() => {
+                      disconnectGoogleDrive();
+                      setDriveFeedback({ tone: "ok", text: "Disconnected from Google Drive." });
+                    }}
+                    type="button"
+                  >
+                    <CloudOff size={14} /> Disconnect
+                  </button>
+                ) : (
+                  <button
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-700 hover:bg-sky-100 disabled:opacity-50"
+                    disabled={driveConnecting}
+                    onClick={() => void handleConnectDrive()}
+                    type="button"
+                  >
+                    {driveConnecting ? <LoaderCircle size={14} className="animate-spin" /> : <Cloud size={14} />}
+                    {driveConnecting ? "Connecting…" : "Connect Google Drive"}
+                  </button>
+                )}
+              </div>
+
+              {driveFeedback && (
+                <p className={`rounded-lg px-3 py-2 text-[11px] ${driveFeedback.tone === "err" ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`}>
+                  {driveFeedback.text}
+                </p>
+              )}
+            </div>
+          </div>
+
           <div className="flex justify-end gap-2 pt-3">
             <button className="rounded-lg px-4 py-2.5 text-xs font-semibold text-slate-500 hover:bg-slate-100" onClick={onClose} type="button">Cancel</button>
             <button className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-700" type="submit">
