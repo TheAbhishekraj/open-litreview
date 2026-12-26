@@ -23,9 +23,25 @@ export interface PaperRecord {
   authors: string[];
   year: number | null;
   doi: string | null;
+  bibtexKey?: string | null;
   abstract: string;
   source: string;
+  sourceDb: string;
+  pdfFilename: string | null;
+  pages?: Array<{ page: number; text: string }>;
+  openAlexId?: string | null;
+  openAccessPdfUrl?: string | null;
   importedAt: string;
+}
+
+export interface IntakeLogRecord {
+  id: string;
+  projectId: string;
+  sourceDb: string;
+  recordsIdentified: number;
+  uniqueAdded: number;
+  duplicatesRemoved: number;
+  createdAt: string;
 }
 
 export interface ScreeningLogRecord {
@@ -63,6 +79,7 @@ class OpenLitReviewDatabase extends Dexie {
   projects!: EntityTable<ProjectRecord, "id">;
   protocols!: EntityTable<ProtocolRecord, "id">;
   papers!: EntityTable<PaperRecord, "id">;
+  intakeLogs!: EntityTable<IntakeLogRecord, "id">;
   screeningLogs!: EntityTable<ScreeningLogRecord, "id">;
   extractions!: EntityTable<ExtractionRecord, "id">;
   qualityScores!: EntityTable<QualityScoreRecord, "id">;
@@ -77,6 +94,24 @@ class OpenLitReviewDatabase extends Dexie {
       extractions: "&id, projectId, paperId, verifiedAt, createdAt",
       qualityScores: "&id, projectId, paperId, assessedAt",
     });
+    this.version(2)
+      .stores({
+        projects: "&id, name, createdAt, updatedAt",
+        protocols: "&id, projectId, lockedAt, updatedAt",
+        papers: "&id, projectId, title, year, doi, sourceDb, importedAt",
+        intakeLogs: "&id, projectId, sourceDb, createdAt",
+        screeningLogs: "&id, projectId, paperId, stage, decision, createdAt",
+        extractions: "&id, projectId, paperId, verifiedAt, createdAt",
+        qualityScores: "&id, projectId, paperId, assessedAt",
+      })
+      .upgrade(async (transaction) => {
+        await transaction.table("papers").toCollection().modify((paper: PaperRecord) => {
+          paper.sourceDb ??= paper.source || "Unknown";
+          paper.doi ??= null;
+          paper.bibtexKey ??= null;
+          paper.pdfFilename ??= null;
+        });
+      });
   }
 }
 
@@ -86,6 +121,7 @@ export const backupTables = [
   "projects",
   "protocols",
   "papers",
+  "intakeLogs",
   "screeningLogs",
   "extractions",
   "qualityScores",

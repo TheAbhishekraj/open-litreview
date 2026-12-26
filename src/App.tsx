@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowRight,
   CheckCircle2,
@@ -18,6 +18,8 @@ import { db, ensureDefaultProject, type ProjectRecord, type ProtocolRecord } fro
 import { refineProtocol } from "./lib/llm";
 import { emptyProtocolDraft, type ProtocolDraft } from "./types/protocol";
 
+const IntakePage = lazy(() => import("./modules/intake/IntakePage"));
+
 const picocLabels = [
   { key: "population", label: "Population", prompt: "Who or what is being studied?", color: "bg-sky-500" },
   { key: "intervention", label: "Intervention", prompt: "Which intervention, exposure, or approach?", color: "bg-violet-500" },
@@ -28,6 +30,7 @@ const picocLabels = [
 
 export default function App() {
   const [project, setProject] = useState<ProjectRecord | null>(null);
+  const [activeProtocol, setActiveProtocol] = useState<ProtocolRecord | null>(null);
   const [protocolId, setProtocolId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ProtocolDraft>(emptyProtocolDraft);
   const [lockedAt, setLockedAt] = useState<string | null>(null);
@@ -47,6 +50,7 @@ export default function App() {
       protocols.sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
       const latest: ProtocolRecord | undefined = protocols[0];
       setProject(activeProject);
+      setActiveProtocol(latest ?? null);
       if (latest) {
         setProtocolId(latest.id);
         setLockedAt(latest.lockedAt);
@@ -149,6 +153,7 @@ export default function App() {
       setProject((current) => current ? { ...current, updatedAt: now } : current);
       setProtocolId(record.id);
       setLockedAt(record.lockedAt);
+      setActiveProtocol(record);
       setNotice(lock ? "Protocol locked and saved to this device." : "Draft saved to this device.");
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Could not save the protocol to IndexedDB.");
@@ -178,6 +183,14 @@ export default function App() {
           onDraftChange={updateDraft}
           onPersist={persistProtocol}
         />
+      ) : activeStep === "search" ? (
+        project ? (
+          <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading paper intake…</div>}>
+            <IntakePage projectId={project.id} protocol={activeProtocol?.lockedAt ? activeProtocol : null} />
+          </Suspense>
+        ) : (
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading your review…</div>
+        )
       ) : (
         <ComingSoonPage step={activeStep} onReturn={() => setActiveStep("protocol")} />
       )}

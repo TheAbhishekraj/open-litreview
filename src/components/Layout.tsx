@@ -16,12 +16,12 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { db, type BackupData, type BackupTable } from "../db/schema";
+import { db, type BackupData, type BackupTable, type PaperRecord } from "../db/schema";
 import { getLlmSettings, saveLlmSettings, type LlmProvider, type LlmSettings } from "../lib/llm";
 
 const workflowSteps = [
   { id: "protocol", label: "Protocol", detail: "PICOC & PRISMA-P", icon: FlaskConical },
-  { id: "search", label: "Search", detail: "Sources & strategy", icon: FileSearch },
+  { id: "search", label: "Paper intake", detail: "Search & deduplicate", icon: FileSearch },
   { id: "screening", label: "Screening", detail: "Title & abstract", icon: ClipboardList },
   { id: "full-text", label: "Full-text", detail: "Eligibility review", icon: FileCheck2 },
   { id: "extraction", label: "Extraction", detail: "Evidence lock", icon: Layers3 },
@@ -57,13 +57,14 @@ export default function Layout({ activeStep, projectName, onNavigate, children }
         projects: await db.projects.toArray(),
         protocols: await db.protocols.toArray(),
         papers: await db.papers.toArray(),
+        intakeLogs: await db.intakeLogs.toArray(),
         screeningLogs: await db.screeningLogs.toArray(),
         extractions: await db.extractions.toArray(),
         qualityScores: await db.qualityScores.toArray(),
       };
       const backup = {
         format: "openlitreview-backup",
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         data,
       };
@@ -89,10 +90,15 @@ export default function Layout({ activeStep, projectName, onNavigate, children }
       if (!isBackup(parsed)) throw new Error("This file is not a valid OpenLitReview backup.");
       await db.transaction(
         "rw",
-        [db.projects, db.protocols, db.papers, db.screeningLogs, db.extractions, db.qualityScores],
+        [db.projects, db.protocols, db.papers, db.intakeLogs, db.screeningLogs, db.extractions, db.qualityScores],
         async () => {
           for (const table of backupTables) {
-            await db.table(table).bulkPut(parsed.data[table]);
+            const rows = parsed.data[table] ?? [];
+            if (table === "papers") {
+              await db.papers.bulkPut(rows.map(normalizeImportedPaper));
+            } else {
+              await db.table(table).bulkPut(rows);
+            }
           }
         },
       );
@@ -314,23 +320,67 @@ const backupTables: readonly BackupTable[] = [
   "projects",
   "protocols",
   "papers",
+  "intakeLogs",
   "screeningLogs",
   "extractions",
   "qualityScores",
 ];
 
 function isBackup(value: unknown): value is { data: BackupData } {
-  if (!isRecord(value) || value.format !== "openlitreview-backup" || value.version !== 1) {
+  if (!isRecord(value) || value.format !== "openlitreview-backup" || (value.version !== 1 && value.version !== 2)) {
     return false;
   }
   const data = value.data;
   if (!isRecord(data)) return false;
   return backupTables.every((table) => {
     const rows: unknown = data[table];
+    if (table === "intakeLogs" && rows === undefined && value.version === 1) return true;
     return Array.isArray(rows) && rows.every((row) => isRecord(row) && typeof row.id === "string");
   });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPdfPage(value: unknown): value is { page: number; text: string } {
+  return isRecord(value) && typeof value.page === "number" && typeof value.text === "string";
+}
+
+function normalizeImportedPaper(value: unknown): PaperRecord {
+  if (
+    !isRecord(value)
+    || typeof value.id !== "string"
+    || typeof value.projectId !== "string"
+    || typeof value.title !== "string"
+  ) {
+    throw new Error("The backup contains a paper record without a valid ID, project, or title.");
+  }
+  const sourceDb = typeof value.sourceDb === "string"
+    ? value.sourceDb
+    : typeof value.source === "string" ? value.source : "Imported backup";
+  const pages = value.pages;
+  if (
+    pages !== undefined
+    && (!Array.isArray(pages) || !pages.every(isPdfPage))
+  ) {
+    throw new Error(`Paper "${value.title}" has invalid page text in the backup.`);
+  }
+  return {
+    id: value.id,
+    projectId: value.projectId,
+    title: value.title,
+    authors: Array.isArray(value.authors) ? value.authors.filter((author): author is string => typeof author === "string") : [],
+    year: typeof value.year === "number" ? value.year : null,
+    doi: typeof value.doi === "string" ? value.doi : null,
+    bibtexKey: typeof value.bibtexKey === "string" ? value.bibtexKey : null,
+    abstract: typeof value.abstract === "string" ? value.abstract : "",
+    source: typeof value.source === "string" ? value.source : sourceDb,
+    sourceDb,
+    pdfFilename: typeof value.pdfFilename === "string" ? value.pdfFilename : null,
+    ...(Array.isArray(pages) ? { pages: pages.filter(isPdfPage) } : {}),
+    ...(typeof value.openAlexId === "string" ? { openAlexId: value.openAlexId } : {}),
+    ...(typeof value.openAccessPdfUrl === "string" ? { openAccessPdfUrl: value.openAccessPdfUrl } : {}),
+    importedAt: typeof value.importedAt === "string" ? value.importedAt : new Date().toISOString(),
+  };
 }
