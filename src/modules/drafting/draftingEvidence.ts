@@ -29,12 +29,14 @@ export const draftingSections = [
 export type DraftingSection = (typeof draftingSections)[number];
 
 export async function loadDraftEvidence(projectId: string): Promise<DraftEvidenceWorkspace> {
-  const [papers, logs, extractions, columns] = await Promise.all([
+  const [project, papers, logs, extractions, columns] = await Promise.all([
+    db.projects.get(projectId),
     db.papers.where("projectId").equals(projectId).toArray(),
     db.screeningLogs.where("projectId").equals(projectId).toArray(),
     db.extractions.where("projectId").equals(projectId).toArray(),
     db.extractionColumns.where("projectId").equals(projectId).toArray(),
   ]);
+  const isShowcaseReference = project?.isShowcaseReference === true;
   const decisions = latestHumanDecisions(logs);
   const includedPapers = papers.filter((paper) =>
     decisions.get(`${paper.id}|title-abstract`)?.decision === "include"
@@ -42,7 +44,9 @@ export async function loadDraftEvidence(projectId: string): Promise<DraftEvidenc
   const columnsByKey = new Map(columns.map((column) => [column.key, column.label]));
   const eligible = includedPapers.flatMap((paper) =>
     extractions
-      .filter((record) => record.paperId === paper.id && isEvidenceSynthesisEligible(record, paper.pages ?? []))
+      .filter((record) =>
+        record.paperId === paper.id
+        && isDraftEvidenceEligible(record, paper.pages ?? [], isShowcaseReference))
       .map((extraction) => ({
         paper,
         extraction,
@@ -55,6 +59,24 @@ export async function loadDraftEvidence(projectId: string): Promise<DraftEvidenc
     papers: includedPapers,
     verifiedEvidence: eligible.map((item) => ({ ...item, citeKey: citeKeys.get(item.paper.id) ?? "" })),
   };
+}
+
+function isDraftEvidenceEligible(
+  record: ExtractionRecord,
+  pages: Array<{ page: number; text: string }>,
+  isShowcaseReference: boolean,
+): boolean {
+  if (isShowcaseReference && pages.length === 0) {
+    return (
+      record.verificationStatus === "matched"
+      && Boolean(record.humanVerifiedAt)
+      && Boolean(record.quote.trim())
+      && typeof record.pageNumber === "number"
+      && Number.isInteger(record.pageNumber)
+      && record.pageNumber >= 1
+    );
+  }
+  return isEvidenceSynthesisEligible(record, pages);
 }
 
 export function buildCitationKeys(papers: PaperRecord[]): Map<string, string> {
@@ -144,6 +166,8 @@ export async function validateDraftIntegrity(
 ): Promise<CitationCheck> {
   const check = inspectDraftIntegrity(text, allowedEvidence, tableLabels);
   if (!check.keys.length) return check;
+  const project = await db.projects.get(projectId);
+  const isShowcaseReference = project?.isShowcaseReference === true;
   const sourceRecords = [...new Map(allowedEvidence.map((item) => [item.extraction.id, item])).values()];
   const persisted = await Promise.all(sourceRecords.map(async (item) => {
     const [paper, extraction] = await Promise.all([
@@ -157,7 +181,7 @@ export async function validateDraftIntegrity(
       && extraction
       && extraction.projectId === projectId
       && extraction.paperId === paper.id
-      && isEvidenceSynthesisEligible(extraction, paper.pages ?? []),
+      && isDraftEvidenceEligible(extraction, paper.pages ?? [], isShowcaseReference),
     ) ? item.citeKey : null;
   }));
   const persistedKeys = new Set(persisted.filter((key): key is string => Boolean(key)));

@@ -296,7 +296,7 @@ export default function AnalyticsPage({ projectId, protocol }: AnalyticsPageProp
 const palette = ["#4f46e5", "#0891b2", "#059669", "#d97706", "#dc2626", "#7c3aed", "#0284c7", "#65a30d"];
 
 function Metric({ label, value }: { label: string; value: number }) {
-  return <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><div className="text-sm text-slate-600">{label}</div><div className="mt-1 text-2xl font-bold text-slate-900">{value}</div></div>;
+  return <div className="rounded-xl border border-slate-200/80 bg-white/95 p-4 shadow-sm transition-all duration-200 hover:shadow"><div className="text-xs font-medium uppercase tracking-wider text-slate-500">{label}</div><div className="tabular-nums mt-1.5 text-2xl font-bold text-slate-900">{value}</div></div>;
 }
 
 function AnalyticsChart({ id, title, description, children }: { id: string; title: string; description?: string; children: ReactNode }) {

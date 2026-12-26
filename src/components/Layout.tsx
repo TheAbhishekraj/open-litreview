@@ -10,13 +10,16 @@ import {
   Cloud,
   CloudOff,
   Copy,
+  Database,
   FileCheck2,
   FileSearch,
   FlaskConical,
   FolderOpen,
+  HelpCircle,
   Layers3,
   LockKeyhole,
   LoaderCircle,
+  LogOut,
   Menu,
   PencilLine,
   Quote,
@@ -43,6 +46,8 @@ import {
   type GoogleDriveSettings,
 } from "../lib/googleDriveSync";
 import { getLlmSettings, saveLlmSettings, type LlmProvider, type LlmSettings } from "../lib/llm";
+import StepGuideBanner from "./StepGuideBanner";
+import UserGuideModal from "./UserGuideModal";
 
 const workflowSteps = [
   { id: "protocol", label: "Protocol", detail: "PICOC & PRISMA-P", icon: FlaskConical },
@@ -67,6 +72,9 @@ interface LayoutProps {
   projectName: string;
   isDemo: boolean;
   isShowcaseReference?: boolean;
+  isProtocolLocked?: boolean;
+  guideOpen?: boolean;
+  onGuideOpenChange?: (open: boolean) => void;
   demoLoading: boolean;
   demoError: string;
   onNavigate: (step: string) => void;
@@ -98,6 +106,9 @@ export default function Layout({
   projectName,
   isDemo,
   isShowcaseReference = false,
+  isProtocolLocked = false,
+  guideOpen: controlledGuideOpen,
+  onGuideOpenChange,
   demoLoading,
   demoError,
   onNavigate,
@@ -108,7 +119,9 @@ export default function Layout({
   children,
 }: LayoutProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [internalGuideOpen, setInternalGuideOpen] = useState(false);
   const [citeOpen, setCiteOpen] = useState(false);
+  const [dataMenuOpen, setDataMenuOpen] = useState(false);
   const [settings, setSettings] = useState(getLlmSettings);
   const [driveSettings, setDriveSettings] = useState<GoogleDriveSettings>(getGoogleDriveSettings);
   const [driveStatus, setDriveStatus] = useState<DriveStatus>(getDriveStatus);
@@ -122,6 +135,13 @@ export default function Layout({
   const importInput = useRef<HTMLInputElement>(null);
   const referenceInput = useRef<HTMLInputElement>(null);
   const cloudMenuRef = useRef<HTMLDivElement>(null);
+  const dataMenuRef = useRef<HTMLDivElement>(null);
+
+  const guideOpen = controlledGuideOpen ?? internalGuideOpen;
+  const setGuideOpen = (open: boolean) => {
+    setInternalGuideOpen(open);
+    onGuideOpenChange?.(open);
+  };
 
   useEffect(() => {
     const syncStatus = () => setDriveStatus(getDriveStatus());
@@ -129,15 +149,19 @@ export default function Layout({
   }, []);
 
   useEffect(() => {
-    if (!cloudOpen) return;
+    if (!cloudOpen && !dataMenuOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
-      if (cloudMenuRef.current && !cloudMenuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (cloudOpen && cloudMenuRef.current && !cloudMenuRef.current.contains(target)) {
         setCloudOpen(false);
+      }
+      if (dataMenuOpen && dataMenuRef.current && !dataMenuRef.current.contains(target)) {
+        setDataMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [cloudOpen]);
+  }, [cloudOpen, dataMenuOpen]);
 
   async function exportBackup() {
     setBackupMessage("");
@@ -320,76 +344,117 @@ export default function Layout({
     }
   }
 
+  async function handleGoogleSignInClick() {
+    if (driveStatus.connected) {
+      setCloudOpen((open) => !open);
+      return;
+    }
+    if (!driveStatus.configured) {
+      setBackupMessage("Optional: enter your Google OAuth 2.0 Web Client ID in Settings → Cloud Sync to enable Google Drive.");
+      openSettings();
+      return;
+    }
+    setCloudBusy(true);
+    setBackupError("");
+    setBackupMessage("");
+    try {
+      await connectGoogleDrive();
+      setBackupMessage("Signed in with Google Drive (access token kept in memory only).");
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : "Could not sign in with Google.");
+    } finally {
+      setCloudBusy(false);
+    }
+  }
+
   return (
-    <div className="min-h-screen bg-[#f7f8fc] text-slate-800">
-      <aside className={`fixed inset-y-0 left-0 z-30 flex w-[264px] flex-col overflow-y-auto border-r border-slate-200/80 bg-white transition-transform md:translate-x-0 ${menuOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"}`}>
-        <div className="flex h-[76px] items-center gap-3 border-b border-slate-100 px-6">
-          <div className="grid h-10 w-10 place-items-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-200">
-            <BookOpen size={21} strokeWidth={2.2} />
+    <div className="min-h-screen text-slate-800">
+      <aside className={`fixed inset-y-0 left-0 z-30 flex w-[264px] flex-col overflow-y-auto border-r border-slate-200/80 bg-white/95 backdrop-blur-sm transition-transform duration-200 md:translate-x-0 ${menuOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"}`}>
+        <div className="flex h-[72px] items-center gap-3 border-b border-slate-100 px-6">
+          <div className="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-indigo-600 to-cyan-600 text-white shadow-sm shadow-indigo-200/80">
+            <BookOpen size={20} strokeWidth={2.2} />
           </div>
           <div>
             <div className="text-[15px] font-bold tracking-tight text-slate-900">OpenLitReview</div>
-            <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Research workspace</div>
+            <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Research studio</div>
           </div>
-          <button aria-label="Close menu" className="ml-auto rounded-lg p-1 text-slate-400 md:hidden" onClick={() => setMenuOpen(false)}>
+          <button aria-label="Close menu" className="ml-auto rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 md:hidden" onClick={() => setMenuOpen(false)}>
             <X size={18} />
           </button>
         </div>
 
-        <div className="px-5 pb-3 pt-6">
-          <div className="mb-3 px-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Review workflow</div>
+        <div className="px-4 pb-3 pt-5">
+          <div className="mb-2.5 px-2.5 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Review workflow</div>
           <nav aria-label="Review workflow" className="space-y-1">
             {workflowSteps.map((step, index) => {
               const active = step.id === activeStep;
+              const completed = index === 0 && isProtocolLocked;
               const Icon = step.icon;
               return (
                 <button
                   aria-current={active ? "step" : undefined}
-                  className={`group flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition ${active ? "bg-indigo-50 text-indigo-700" : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"}`}
+                  className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-all duration-200 ${
+                    active
+                      ? "bg-gradient-to-r from-indigo-50 to-cyan-50/60 text-indigo-700 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.16)]"
+                      : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+                  }`}
                   key={step.id}
                   onClick={() => {
                     onNavigate(step.id);
                     setMenuOpen(false);
                   }}
                 >
-                  <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${active ? "bg-white text-indigo-600 shadow-sm" : "bg-slate-100 text-slate-400 group-hover:text-slate-600"}`}>
-                    <Icon size={16} />
+                  <span className={`relative grid h-8 w-8 shrink-0 place-items-center rounded-lg transition-all duration-200 ${
+                    active
+                      ? "bg-gradient-to-br from-indigo-600 to-cyan-600 text-white shadow-sm"
+                      : completed
+                        ? "bg-emerald-50 text-emerald-600"
+                        : "bg-slate-100 text-slate-400 group-hover:bg-white group-hover:text-slate-600 group-hover:shadow-sm"
+                  }`}>
+                    <Icon size={15} />
+                    {completed && !active && (
+                      <span className="absolute -right-0.5 -top-0.5 grid h-3.5 w-3.5 place-items-center rounded-full bg-emerald-500 text-white ring-2 ring-white">
+                        <Check size={8} strokeWidth={3} />
+                      </span>
+                    )}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-[13px] font-semibold">{step.label}</span>
                     <span className={`mt-0.5 block text-[10px] ${active ? "text-indigo-500" : "text-slate-400"}`}>{step.detail}</span>
                   </span>
-                  <span className={`text-[10px] font-semibold ${active ? "text-indigo-400" : "text-slate-300"}`}>0{index + 1}</span>
+                  <span className={`tabular-nums text-[10px] font-semibold ${active ? "text-indigo-500" : completed ? "text-emerald-500" : "text-slate-300"}`}>
+                    0{index + 1}
+                  </span>
                 </button>
               );
             })}
           </nav>
         </div>
 
-        <div className="mt-auto p-5">
-          <div className="rounded-2xl border border-indigo-100 bg-gradient-to-br from-indigo-50 to-violet-50 p-4">
-            <div className="mb-2 flex items-center gap-2 text-indigo-700">
-              <LockKeyhole size={15} />
+        <div className="mt-auto p-4">
+          <div className="rounded-2xl border border-indigo-100/80 bg-gradient-to-br from-indigo-50/80 via-white to-cyan-50/60 p-3.5">
+            <div className="mb-1.5 flex items-center gap-2 text-indigo-700">
+              <LockKeyhole size={14} />
               <span className="text-xs font-bold">Private by design</span>
             </div>
             <p className="text-[11px] leading-relaxed text-slate-500">
-              Your review stays on this device. AI is optional and uses your own provider key.
+              Your review stays on this device. AI and Google Drive sync are optional.
             </p>
           </div>
-          <button className="mt-4 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-slate-500 hover:bg-slate-50 hover:text-slate-800" onClick={openSettings}>
-            <Settings2 size={17} />
+          <button className="mt-3 flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800" onClick={openSettings}>
+            <Settings2 size={16} />
             <span className="flex-1 text-xs font-semibold">Settings</span>
             <ChevronDown size={14} className="-rotate-90 text-slate-300" />
           </button>
           <button
-            className="mt-1 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-slate-500 hover:bg-indigo-50 hover:text-indigo-700"
+            className="mt-0.5 flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-slate-500 transition-colors hover:bg-indigo-50 hover:text-indigo-700"
             onClick={() => setCiteOpen(true)}
             type="button"
           >
-            <Quote size={16} />
+            <Quote size={15} />
             <span className="flex-1 text-xs font-semibold">Cite OpenLitReview</span>
           </button>
-          <div className="mt-3 border-t border-slate-100 px-2 pt-3 text-[10px] leading-relaxed text-slate-400">
+          <div className="mt-2.5 border-t border-slate-100 px-2 pt-2.5 text-[10px] leading-relaxed text-slate-400">
             <div>
               Created by{" "}
               <a
@@ -406,141 +471,200 @@ export default function Layout({
         </div>
       </aside>
 
-      {menuOpen && <button aria-label="Close menu overlay" className="fixed inset-0 z-20 bg-slate-900/20 md:hidden" onClick={() => setMenuOpen(false)} />}
+      {menuOpen && <button aria-label="Close menu overlay" className="fixed inset-0 z-20 bg-slate-900/25 backdrop-blur-[1px] md:hidden" onClick={() => setMenuOpen(false)} />}
 
       <div className="min-h-screen md:pl-[264px]">
-        <header className="sticky top-0 z-10 flex h-[76px] items-center justify-between border-b border-slate-200/70 bg-white/90 px-4 backdrop-blur-xl sm:px-8">
-          <div className="flex min-w-0 items-center gap-3">
-            <button aria-label="Open menu" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 md:hidden" onClick={() => setMenuOpen(true)}>
+        <header className="sticky top-0 z-10 flex min-h-16 h-auto flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-slate-200/70 bg-white/85 px-4 py-2.5 backdrop-blur-md sm:px-8">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <button aria-label="Open menu" className="rounded-lg p-2 text-slate-500 transition-colors hover:bg-slate-100 md:hidden" onClick={() => setMenuOpen(true)}>
               <Menu size={19} />
             </button>
             <div className="min-w-0">
-              <div className="text-[10px] font-medium uppercase tracking-[0.13em] text-slate-400">Active review</div>
-              <div className="truncate text-sm font-semibold text-slate-700">{projectName}</div>
+              <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Active review</div>
+              <div className="truncate text-sm font-semibold text-slate-800">{projectName}</div>
             </div>
           </div>
+
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {/* 1. Guide */}
             <button
-              aria-label={demoLoading ? "Loading demo review" : isDemo ? "Return to my review" : "Load 5-Paper Demo"}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-100 disabled:opacity-50"
-              disabled={demoLoading}
-              onClick={isDemo ? onReturnFromDemo : onLoadDemo}
+              aria-label="Open 8-step guide"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:border-indigo-200 hover:bg-indigo-50/70 hover:text-indigo-700"
+              onClick={() => setGuideOpen(true)}
               type="button"
             >
-              {demoLoading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Sparkles size={14} />}
-              <span className="hidden sm:inline">{demoLoading ? "Loading demo…" : isDemo ? "Return to my review" : "Load 5-Paper Demo"}</span>
+              <HelpCircle size={14} />
+              <span>Guide</span>
             </button>
-            <button
-              aria-label="Load SLR Reference (.json)"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-50"
-              disabled={demoLoading}
-              onClick={() => referenceInput.current?.click()}
-              title="Load a copyright-safe SLR showcase bundle (.json) as an isolated reference project"
-              type="button"
-            >
-              <FolderOpen size={14} />
-              <span className="hidden xl:inline">Load SLR Reference (.json)</span>
-              <span className="hidden sm:inline xl:hidden">Load Ref</span>
-            </button>
+
+            {/* 2. Data / Backup Dropdown */}
+            <div className="relative" ref={dataMenuRef}>
+              <button
+                aria-expanded={dataMenuOpen}
+                aria-haspopup="menu"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:border-slate-300 hover:bg-slate-50"
+                disabled={demoLoading}
+                onClick={() => setDataMenuOpen((open) => !open)}
+                type="button"
+              >
+                {demoLoading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Database size={14} />}
+                <span>Data</span>
+                <ChevronDown size={13} className={`text-slate-400 transition-transform duration-200 ${dataMenuOpen ? "rotate-180" : ""}`} />
+              </button>
+              {dataMenuOpen && (
+                <div
+                  className="absolute right-0 z-40 mt-2 w-64 rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/10"
+                  role="menu"
+                >
+                  <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Demo &amp; reference
+                  </div>
+                  <button
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-50"
+                    onClick={() => {
+                      setDataMenuOpen(false);
+                      if (isDemo) onReturnFromDemo();
+                      else onLoadDemo();
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <Sparkles size={14} />
+                    <span>{isDemo ? "Return to my review" : "Load 5-Paper Demo"}</span>
+                  </button>
+                  <button
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                    onClick={() => {
+                      setDataMenuOpen(false);
+                      referenceInput.current?.click();
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <FolderOpen size={14} className="text-slate-500" />
+                    <span>Load SLR Reference (.json)</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Local backups
+                  </div>
+                  <button
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                    onClick={() => {
+                      setDataMenuOpen(false);
+                      importInput.current?.click();
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <ArrowUpFromLine size={14} className="text-slate-500" />
+                    <span>Import Backup</span>
+                  </button>
+                  <button
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                    onClick={() => {
+                      setDataMenuOpen(false);
+                      void exportBackup();
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <ArrowDownToLine size={14} className="text-slate-500" />
+                    <span>Export Backup</span>
+                  </button>
+                  <button
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-50 disabled:opacity-50"
+                    disabled={!projectId}
+                    onClick={() => {
+                      setDataMenuOpen(false);
+                      void handleExportShowcase();
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <ArrowDownToLine size={14} />
+                    <span>Showcase JSON</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 3. Cite */}
             <button
               aria-label="Cite OpenLitReview"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200/90 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:border-indigo-200 hover:bg-indigo-50/70 hover:text-indigo-700"
               onClick={() => setCiteOpen(true)}
               type="button"
             >
               <Quote size={14} />
-              <span className="hidden lg:inline">Cite</span>
+              <span>Cite</span>
             </button>
+
+            {/* 4. Optional Sign in with Google Pill */}
             <div className="relative" ref={cloudMenuRef}>
               <button
                 aria-expanded={driveStatus.connected ? cloudOpen : undefined}
-                aria-label="Cloud Sync"
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[11px] font-semibold shadow-sm transition disabled:opacity-50 ${
+                aria-label={driveStatus.connected ? "Google Drive connected" : "Sign in with Google"}
+                className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-semibold shadow-sm transition-all duration-200 disabled:opacity-50 ${
                   driveStatus.connected
-                    ? "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
-                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-sky-300 hover:bg-sky-50/60"
                 }`}
                 disabled={cloudBusy}
-                onClick={() => {
-                  if (driveStatus.connected) {
-                    setCloudOpen((open) => !open);
-                  } else {
-                    setBackupMessage("Optional: add a Google OAuth 2.0 Web Client ID in Settings to enable Drive Cloud Sync. Local IndexedDB works without sign-in.");
-                    openSettings();
-                  }
-                }}
-                title={driveStatus.connected ? "Google Drive Cloud Sync" : "Optional: configure Google Drive Cloud Sync in Settings"}
+                onClick={() => void handleGoogleSignInClick()}
+                title={driveStatus.connected ? "Google Drive connected (in-memory session)" : "Optional: sign in with Google for Drive Cloud Sync"}
                 type="button"
               >
                 {cloudBusy ? (
                   <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
                 ) : driveStatus.connected ? (
-                  <Cloud size={14} />
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
                 ) : (
-                  <CloudOff size={14} />
+                  <GoogleIcon />
                 )}
-                <span className="hidden lg:inline">Cloud Sync</span>
+                <span>{driveStatus.connected ? "Drive Connected" : "Sign in with Google"}</span>
                 {driveStatus.connected && <ChevronDown size={12} />}
               </button>
               {driveStatus.connected && cloudOpen && (
-                <div className="absolute right-0 z-40 mt-2 w-60 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl shadow-slate-900/10">
-                  <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-sky-600">
-                    Google Drive connected
+                <div className="absolute right-0 z-40 mt-2 w-60 rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/10">
+                  <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-600">
+                    Google Drive synced
                   </div>
                   <button
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
                     disabled={!projectId || cloudBusy}
                     onClick={() => void handleSaveToDrive()}
                     type="button"
                   >
                     <Cloud size={14} className="text-sky-600" />
-                    Save backup to Drive
+                    Sync to Drive
                   </button>
                   <button
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
                     disabled={cloudBusy}
                     onClick={() => void handleOpenDriveRestore()}
                     type="button"
                   >
                     <RefreshCw size={14} className="text-indigo-600" />
-                    Restore backup from Drive
+                    Restore from Drive
                   </button>
                   <div className="my-1 border-t border-slate-100" />
                   <button
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-600 hover:bg-rose-50"
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50"
                     onClick={() => {
                       disconnectGoogleDrive();
                       setCloudOpen(false);
-                      setBackupMessage("Disconnected from Google Drive. Your local IndexedDB review is unchanged.");
+                      setBackupMessage("Signed out of Google Drive. Your local IndexedDB review is unchanged.");
                     }}
                     type="button"
                   >
-                    <CloudOff size={14} />
-                    Disconnect
+                    <LogOut size={14} />
+                    Sign out
                   </button>
                 </div>
               )}
             </div>
-            <button className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-slate-300 hover:bg-slate-50" onClick={() => importInput.current?.click()} title="Import a full OpenLitReview backup (.json)">
-              <ArrowUpFromLine size={14} />
-              <span className="hidden md:inline">Import</span>
-            </button>
-            <button
-              className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-700 shadow-sm transition hover:bg-emerald-100 disabled:opacity-50"
-              disabled={!projectId}
-              onClick={() => void handleExportShowcase()}
-              title="Export copyright-safe showcase bundle (strips raw full PDF page text)"
-              type="button"
-            >
-              <ArrowDownToLine size={14} />
-              <span className="hidden 2xl:inline">Export Showcase Demo (.json)</span>
-              <span className="hidden md:inline 2xl:hidden">Showcase JSON</span>
-            </button>
-            <button className="flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-[11px] font-semibold text-white shadow-sm transition hover:bg-slate-700" onClick={exportBackup}>
-              <ArrowDownToLine size={14} />
-              <span className="hidden sm:inline">Export backup</span>
-              <span className="sm:hidden">Export</span>
-            </button>
+
             <input accept="application/json,.json" className="hidden" onChange={importBackup} ref={importInput} type="file" />
             <input accept="application/json,.json" className="hidden" onChange={handleLoadReferenceFile} ref={referenceInput} type="file" />
           </div>
@@ -568,7 +692,10 @@ export default function Layout({
             )}
           </div>
         )}
-        <main className="mx-auto w-full max-w-[1200px] px-4 pb-10 pt-7 sm:px-8 sm:pt-9">{children}</main>
+        <main className="mx-auto w-full max-w-[1200px] px-4 pb-10 pt-6 sm:px-8 sm:pt-8">
+          <StepGuideBanner step={activeStep} />
+          {children}
+        </main>
         <footer className="mx-auto flex w-full max-w-[1200px] flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 px-4 py-6 text-xs text-slate-500 sm:px-8">
           <div>
             Created by{" "}
@@ -614,6 +741,14 @@ export default function Layout({
         />
       )}
       {citeOpen && <CiteModal onClose={() => setCiteOpen(false)} />}
+      {guideOpen && (
+        <UserGuideModal
+          demoLoading={demoLoading}
+          onClose={() => setGuideOpen(false)}
+          onLoadDemo={onLoadDemo}
+          onNavigate={onNavigate}
+        />
+      )}
       {driveBackupsModalOpen && (
         <DriveBackupsModal
           busy={cloudBusy}
@@ -623,6 +758,17 @@ export default function Layout({
         />
       )}
     </div>
+  );
+}
+
+function GoogleIcon() {
+  return (
+    <svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24">
+      <path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.58-5.17 3.58-8.83z" />
+      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.94-2.91l-3.88-3c-1.07.72-2.45 1.15-4.06 1.15-3.13 0-5.78-2.11-6.73-4.96H1.27v3.1A12 12 0 0 0 12 24z" />
+      <path fill="#FBBC05" d="M5.27 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.37-2.28V6.62H1.27A12 12 0 0 0 0 12c0 1.94.46 3.77 1.27 5.38l4-3.1z" />
+      <path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.27 6.62l4 3.1c.95-2.85 3.6-4.96 6.73-4.96z" />
+    </svg>
   );
 }
 

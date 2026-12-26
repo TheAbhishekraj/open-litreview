@@ -50,6 +50,7 @@ export default function App() {
   const [activeStep, setActiveStep] = useState("protocol");
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoError, setDemoError] = useState("");
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const loadProject = useCallback(async () => {
     setLoading(true);
@@ -250,9 +251,12 @@ export default function App() {
       activeStep={activeStep}
       demoError={demoError}
       demoLoading={demoLoading}
+      guideOpen={guideOpen}
       isDemo={project?.isDemo === true}
+      isProtocolLocked={Boolean(lockedAt)}
       isShowcaseReference={project?.isShowcaseReference === true}
       onDismissDemoError={() => setDemoError("")}
+      onGuideOpenChange={setGuideOpen}
       onLoadDemo={() => void loadDemo()}
       onLoadReference={(rawJson) => void loadReference(rawJson)}
       onNavigate={navigate}
@@ -274,6 +278,7 @@ export default function App() {
           saving={saving}
           onAskAssistant={askAssistant}
           onDraftChange={updateDraft}
+          onOpenGuide={() => setGuideOpen(true)}
           onPersist={persistProtocol}
         />
       ) : activeStep === "search" ? (
@@ -349,6 +354,7 @@ function ProtocolPage({
   saving,
   onAskAssistant,
   onDraftChange,
+  onOpenGuide,
   onPersist,
 }: {
   aiLoading: boolean;
@@ -362,6 +368,7 @@ function ProtocolPage({
   saving: boolean;
   onAskAssistant: () => void;
   onDraftChange: <K extends keyof ProtocolDraft>(key: K, value: ProtocolDraft[K]) => void;
+  onOpenGuide: () => void;
   onPersist: (lock: boolean) => Promise<void>;
 }) {
   const readOnly = Boolean(lockedAt);
@@ -380,9 +387,20 @@ function ProtocolPage({
             Define your review question and eligibility rules before searching. A clear protocol makes every later decision traceable.
           </p>
         </div>
-        <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-[10px] font-semibold text-slate-500 shadow-sm">
-          {readOnly ? <LockKeyhole size={13} className="text-emerald-600" /> : <CircleHelp size={13} className="text-indigo-500" />}
-          {readOnly ? "Protocol locked" : "Draft · not yet locked"}
+        <div className="flex flex-wrap items-center gap-2">
+          {!readOnly && (
+            <button
+              className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-100"
+              onClick={onOpenGuide}
+              type="button"
+            >
+              New here? Open 8-Step Guide
+            </button>
+          )}
+          <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-[10px] font-semibold text-slate-500 shadow-sm">
+            {readOnly ? <LockKeyhole size={13} className="text-emerald-600" /> : <CircleHelp size={13} className="text-indigo-500" />}
+            {readOnly ? "Protocol locked" : "Draft · not yet locked"}
+          </div>
         </div>
       </div>
 

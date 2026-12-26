@@ -2,14 +2,14 @@
 
 :root {
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #1e293b;
-  background: #f8f9fc;
+  color: #0f172a;
+  background: #f6f8fc;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-optical-sizing: auto;
-  font-feature-settings: "ss01" on;
+  font-feature-settings: "ss01" on, "cv02" on;
 }
 
 * {
@@ -20,6 +20,10 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  background:
+    radial-gradient(ellipse 80% 50% at 12% -10%, rgba(99, 102, 241, 0.06), transparent 55%),
+    radial-gradient(ellipse 65% 45% at 88% 0%, rgba(6, 182, 212, 0.05), transparent 55%),
+    #f6f8fc;
 }
 
 button,
@@ -37,11 +41,34 @@ button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: 3px solid #c4b5fd;
+  outline: 2px solid #818cf8;
   outline-offset: 2px;
 }
 
 ::selection {
-  color: #312e81;
+  color: #1e1b4b;
   background: #e0e7ff;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle modern scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.65);
 }
