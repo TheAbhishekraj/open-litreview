@@ -79,10 +79,17 @@ export async function importCandidates(
           }
           const duplicate = findDuplicate(candidate, known);
           if (duplicate) {
+            const sourceDbs = [...new Set([...(duplicate.sourceDbs ?? [duplicate.sourceDb]), sourceDb])];
+            const update: Partial<PaperRecord> = {};
+            if (sourceDbs.length !== (duplicate.sourceDbs ?? [duplicate.sourceDb]).length) {
+              update.sourceDbs = sourceDbs;
+              duplicate.sourceDbs = sourceDbs;
+            }
             if (candidate.isRetracted === true && duplicate.isRetracted !== true) {
-              await db.papers.update(duplicate.id, { isRetracted: true });
+              update.isRetracted = true;
               duplicate.isRetracted = true;
             }
+            if (Object.keys(update).length) await db.papers.update(duplicate.id, update);
             duplicatesRemoved += 1;
             sourceDuplicatesRemoved += 1;
             continue;
@@ -99,11 +106,13 @@ export async function importCandidates(
             abstract: candidate.abstract,
             source: sourceDb,
             sourceDb,
+            sourceDbs: [sourceDb],
             pdfFilename: candidate.pdfFilename ?? null,
             ...(candidate.pages ? { pages: candidate.pages } : {}),
             ...(candidate.openAlexId ? { openAlexId: candidate.openAlexId } : {}),
             ...(candidate.openAccessPdfUrl ? { openAccessPdfUrl: candidate.openAccessPdfUrl } : {}),
             ...(candidate.isRetracted === true ? { isRetracted: true } : {}),
+            ...(candidate.venue ? { venue: candidate.venue } : {}),
             importedAt: now,
           };
           known.push(paper);

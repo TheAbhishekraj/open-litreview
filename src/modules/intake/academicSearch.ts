@@ -10,8 +10,8 @@ interface OpenAlexWork {
   abstract_inverted_index?: Record<string, number[]> | null;
   authorships?: Array<{ author?: { display_name?: string } }>;
   best_oa_location?: { pdf_url?: string | null } | null;
-  primary_location?: { pdf_url?: string | null } | null;
-  locations?: Array<{ pdf_url?: string | null }>;
+  primary_location?: { pdf_url?: string | null; source?: { display_name?: string | null } | null } | null;
+  locations?: Array<{ pdf_url?: string | null; source?: { display_name?: string | null } | null }>;
   is_retracted?: boolean;
 }
 
@@ -24,6 +24,7 @@ interface CrossrefWork {
   "published-online"?: { "date-parts"?: number[][] };
   abstract?: string;
   link?: Array<{ URL?: string; "content-type"?: string }>;
+  "container-title"?: string[];
   "update-to"?: Array<{ type?: string }>;
   relation?: Record<string, unknown>;
 }
@@ -78,7 +79,7 @@ async function searchCrossref(query: string, startYear: number | null, endYear: 
   const url = new URL(`${CROSSREF_API}/works`);
   url.searchParams.set("query.bibliographic", query);
   url.searchParams.set("rows", String(MAX_RESULTS));
-  url.searchParams.set("select", "DOI,title,author,published,published-print,published-online,abstract,link,update-to,relation");
+  url.searchParams.set("select", "DOI,title,author,published,published-print,published-online,abstract,link,container-title,update-to,relation");
   const filters: string[] = [];
   if (startYear !== null) filters.push(`from-pub-date:${startYear}`);
   if (endYear !== null) filters.push(`until-pub-date:${endYear}`);
@@ -141,6 +142,7 @@ export async function enrichWithCrossref(candidate: IntakeCandidate): Promise<In
     year: candidate.year ?? enriched.year,
     doi: candidate.doi ?? enriched.doi,
     abstract: candidate.abstract || enriched.abstract,
+    venue: candidate.venue || enriched.venue,
     ...(candidate.isRetracted || enriched.isRetracted ? { isRetracted: true } : {}),
   };
 }
@@ -240,6 +242,7 @@ function fromOpenAlex(work: OpenAlexWork): IntakeCandidate {
     openAlexId: id,
     openAccessPdfUrl: pdfUrl,
     ...(work.is_retracted === true ? { isRetracted: true } : {}),
+    ...(work.primary_location?.source?.display_name ? { venue: work.primary_location.source.display_name } : {}),
   };
 }
 
@@ -262,6 +265,7 @@ function fromCrossref(work: CrossrefWork): IntakeCandidate {
     sourceDb: "Crossref",
     openAccessPdfUrl: pdfUrl,
     ...(isCrossrefRetraction(work) ? { isRetracted: true } : {}),
+    ...(work["container-title"]?.[0] ? { venue: work["container-title"][0] } : {}),
   };
 }
 

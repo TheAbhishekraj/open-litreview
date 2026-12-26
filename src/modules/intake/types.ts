@@ -14,6 +14,7 @@ export interface IntakeCandidate {
   openAlexId?: string | null;
   openAccessPdfUrl?: string | null;
   isRetracted?: boolean;
+  venue?: string | null;
 }
 
 export interface AcademicSearchResults {

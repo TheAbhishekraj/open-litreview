@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import Layout from "./components/Layout";
 import { db, ensureDefaultProject, type ProjectRecord, type ProtocolRecord } from "./db/schema";
+import { loadDemoProject } from "./lib/demoProject";
 import { refineProtocol } from "./lib/llm";
 import { emptyProtocolDraft, type ProtocolDraft } from "./types/protocol";
 
@@ -22,6 +23,8 @@ const IntakePage = lazy(() => import("./modules/intake/IntakePage"));
 const ScreeningPage = lazy(() => import("./modules/screening/ScreeningPage"));
 const ExtractionPage = lazy(() => import("./modules/extraction/ExtractionPage"));
 const QualityPage = lazy(() => import("./modules/extraction/QualityPage"));
+const AnalyticsPage = lazy(() => import("./modules/analytics/AnalyticsPage"));
+const DraftingPage = lazy(() => import("./modules/drafting/DraftingPage"));
 
 const picocLabels = [
   { key: "population", label: "Population", prompt: "Who or what is being studied?", color: "bg-sky-500" },
@@ -44,6 +47,8 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [rationale, setRationale] = useState("");
   const [activeStep, setActiveStep] = useState("protocol");
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState("");
 
   const loadProject = useCallback(async () => {
     setLoading(true);
@@ -53,6 +58,7 @@ export default function App() {
       protocols.sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
       const latest: ProtocolRecord | undefined = protocols[0];
       setProject(activeProject);
+      setDemoError("");
       setActiveProtocol(latest ?? null);
       if (latest) {
         setProtocolId(latest.id);
@@ -169,8 +175,52 @@ export default function App() {
     setActiveStep(step);
   }
 
+  async function loadDemo() {
+    setDemoLoading(true);
+    setDemoError("");
+    setError("");
+    setNotice("");
+    try {
+      const demo = await loadDemoProject();
+      setProject(demo.project);
+      setActiveProtocol(demo.protocol);
+      setProtocolId(demo.protocol.id);
+      setLockedAt(demo.protocol.lockedAt);
+      setDraft({
+        problemStatement: demo.protocol.problemStatement,
+        picoc: demo.protocol.picoc,
+        researchQuestions: demo.protocol.researchQuestions,
+        searchStrings: demo.protocol.searchStrings,
+        inclusionCriteria: demo.protocol.inclusionCriteria,
+        exclusionCriteria: demo.protocol.exclusionCriteria,
+        startYear: demo.protocol.startYear,
+        endYear: demo.protocol.endYear,
+      });
+      setActiveStep("analytics");
+    } catch (loadError) {
+      setDemoError(loadError instanceof Error ? loadError.message : "Could not load the demo review.");
+    } finally {
+      setDemoLoading(false);
+    }
+  }
+
+  function returnFromDemo() {
+    setActiveStep("protocol");
+    void loadProject();
+  }
+
   return (
-    <Layout activeStep={activeStep} onNavigate={navigate} projectName={project?.name ?? "Loading review…"}>
+    <Layout
+      activeStep={activeStep}
+      demoError={demoError}
+      demoLoading={demoLoading}
+      isDemo={project?.isDemo === true}
+      onDismissDemoError={() => setDemoError("")}
+      onLoadDemo={() => void loadDemo()}
+      onNavigate={navigate}
+      onReturnFromDemo={returnFromDemo}
+      projectName={project?.name ?? "Loading review…"}
+    >
       {activeStep === "protocol" ? (
         <ProtocolPage
           aiLoading={aiLoading}
@@ -219,6 +269,22 @@ export default function App() {
         project ? (
           <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading quality appraisal…</div>}>
             <QualityPage projectId={project.id} />
+          </Suspense>
+        ) : (
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading your review…</div>
+        )
+      ) : activeStep === "analytics" ? (
+        project ? (
+          <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading organic analytics…</div>}>
+            <AnalyticsPage projectId={project.id} protocol={activeProtocol} />
+          </Suspense>
+        ) : (
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading your review…</div>
+        )
+      ) : activeStep === "drafting" ? (
+        project ? (
+          <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading grounded drafting…</div>}>
+            <DraftingPage projectId={project.id} protocol={activeProtocol} />
           </Suspense>
         ) : (
           <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading your review…</div>

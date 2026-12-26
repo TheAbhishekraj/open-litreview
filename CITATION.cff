@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use OpenLitReview in your research, please cite it as software."
+title: OpenLitReview
+version: 1.0.0
+date-released: 2026-12-27
+authors:
+  - family-names: Raj
+    given-names: Abhishek
+repository-code: https://github.com/TheAbhishekraj/open-litreview
+url: https://theabhishekraj.github.io/open-litreview/
+license: MIT

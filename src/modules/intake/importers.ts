@@ -28,6 +28,7 @@ export function parseBibTeX(text: string): IntakeCandidate[] {
       year: parseYear(fields.year),
       doi: cleanBibValue(fields.doi),
       abstract: cleanBibValue(fields.abstract),
+      venue: cleanBibValue(fields.journal ?? fields.booktitle ?? fields.publisher),
       sourceDb: "BibTeX import",
       bibtexKey: key || null,
     });
@@ -52,6 +53,7 @@ export function parseRis(text: string): IntakeCandidate[] {
       year: parseYear(get("PY", "Y1", "DA")),
       doi: get("DO") || null,
       abstract: get("AB", "N2"),
+      venue: get("JO", "JF", "T2"),
       sourceDb: "RIS import",
       bibtexKey: get("ID") || null,
     });
@@ -98,6 +100,7 @@ export function parseCsv(text: string, filename: string): IntakeCandidate[] {
   const yearIndex = indexOf("year", "publication year", "cover date", "py", "published");
   const doiIndex = indexOf("doi", "digital object identifier");
   const abstractIndex = indexOf("abstract", "description", "ab");
+  const venueIndex = indexOf("journal", "journal name", "source title", "publication title", "booktitle", "conference");
 
   return rows.slice(1).flatMap((row) => {
     const candidate = createCandidate({
@@ -106,6 +109,7 @@ export function parseCsv(text: string, filename: string): IntakeCandidate[] {
       year: parseYear(row[yearIndex] ?? ""),
       doi: row[doiIndex] || null,
       abstract: row[abstractIndex] ?? "",
+      venue: venueIndex >= 0 ? row[venueIndex] ?? "" : "",
       sourceDb,
       bibtexKey: null,
     });
@@ -119,6 +123,7 @@ function createCandidate(input: {
   year: number | null;
   doi: string | null;
   abstract: string;
+  venue?: string;
   sourceDb: string;
   bibtexKey: string | null;
 }): IntakeCandidate | null {
@@ -129,6 +134,7 @@ function createCandidate(input: {
     title,
     authors: input.authors.map((author) => author.trim()).filter(Boolean),
     abstract: input.abstract.replace(/\s+/g, " ").trim(),
+    ...(input.venue?.trim() ? { venue: input.venue.replace(/\s+/g, " ").trim() } : {}),
   };
 }
 

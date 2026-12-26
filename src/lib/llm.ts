@@ -1,4 +1,5 @@
 import type { Picoc, RefinedProtocol } from "../types/protocol";
+import type { ProtocolRecord } from "../db/schema";
 
 export type LlmProvider = "gemini" | "groq" | "ollama";
 
@@ -50,6 +51,32 @@ export interface QualitySuggestion {
   criterionId: string;
   score: 0 | 0.5 | 1;
   justification: string;
+}
+
+export interface GroundedDraftEvidence {
+  citeKey: string;
+  title: string;
+  year: number | null;
+  doi: string | null;
+  column: string;
+  value: string;
+  quote: string;
+  pageNumber: number;
+}
+
+export interface GroundedDraftTable {
+  id: string;
+  title: string;
+  headers: string[];
+  rows: Array<Array<string | number>>;
+}
+
+export interface GroundedDraftInput {
+  section: string;
+  protocol: ProtocolRecord | null;
+  evidence: GroundedDraftEvidence[];
+  tables: GroundedDraftTable[];
+  figureReferences?: Array<{ number: number; title: string }>;
 }
 
 const SETTINGS_KEY = "openlitreview.ai-settings.v1";
@@ -180,6 +207,61 @@ export async function preScoreQuality(
     (value) => parseQualitySuggestions(value, criteria),
     settings,
   );
+}
+
+export async function draftGroundedSection(
+  input: GroundedDraftInput,
+  settings: LlmSettings = getLlmSettings(),
+): Promise<string> {
+  if (!input.section.trim()) throw new Error("Choose a review section before drafting.");
+  if (!input.evidence.length && !input.tables.length) {
+    throw new Error("Select at least one verified evidence row or computed table.");
+  }
+  if (settings.provider !== "ollama" && !settings.apiKey.trim()) {
+    throw new Error("Add your API key in AI settings to draft this section.");
+  }
+  if (!settings.model.trim()) throw new Error("Choose a model in AI settings.");
+
+  const citeKeys = [...new Set(input.evidence.map((item) => item.citeKey).filter(Boolean))];
+  const allowedTableReferences = input.tables.map((table, index) => `Table ${index + 1}: ${table.title}`);
+  const allowedFigureReferences = (input.figureReferences ?? [])
+    .map((figure) => `Figure ${figure.number}: ${figure.title}`);
+  const prompt = [
+    "Write one section of an academic systematic literature review using only the evidence and computed results supplied below.",
+    "Use crisp, natural academic prose. Do not use AI clichés such as 'delve', 'tapestry', 'paramount', or 'in conclusion'.",
+    "Cite only the supplied verified BibTeX keys using the exact form \\cite{key}. Never invent a citation, author, result, count, percentage, statistic, date, or table/figure reference.",
+    "Use only the supplied verified quotations and claims. If evidence is insufficient, state the limitation rather than inferring or filling gaps.",
+    "Use exact table and figure numbers only from the permitted references below; do not renumber or invent them.",
+    `Requested section: ${input.section}`,
+    `Locked protocol context: ${JSON.stringify(input.protocol ? {
+      problemStatement: input.protocol.problemStatement,
+      picoc: input.protocol.picoc,
+      researchQuestions: input.protocol.researchQuestions,
+      inclusionCriteria: input.protocol.inclusionCriteria,
+      exclusionCriteria: input.protocol.exclusionCriteria,
+      startYear: input.protocol.startYear,
+      endYear: input.protocol.endYear,
+    } : null)}`,
+    `Allowed verified citation keys: ${JSON.stringify(citeKeys)}`,
+    `Permitted tables: ${JSON.stringify(allowedTableReferences)}`,
+    `Permitted figures: ${JSON.stringify(allowedFigureReferences)}`,
+    `Verified evidence rows: ${JSON.stringify(input.evidence)}`,
+    `Organic computed tables: ${JSON.stringify(input.tables)}`,
+  ].join("\n");
+
+  let lastError: Error = new Error("The drafting assistant returned no text.");
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const result = (await requestCompletion(prompt, settings)).trim();
+      if (!result) throw invalidAiResponse("The drafting assistant returned an empty section.");
+      return result;
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error("The drafting request failed.");
+      if (!isRetryable(error) || attempt === 2) break;
+      await delay(500 * 2 ** attempt);
+    }
+  }
+  throw lastError;
 }
 
 async function requestValidatedJson<T>(

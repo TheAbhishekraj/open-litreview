@@ -2,6 +2,7 @@ import { useRef, useState, type ChangeEvent, type Dispatch, type FormEvent, type
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  BarChart3,
   BookOpen,
   Check,
   ChevronDown,
@@ -11,8 +12,11 @@ import {
   FlaskConical,
   Layers3,
   LockKeyhole,
+  LoaderCircle,
   Menu,
+  PencilLine,
   Settings2,
+  Sparkles,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -26,6 +30,8 @@ const workflowSteps = [
   { id: "full-text", label: "Full-text", detail: "Stage B · Eligibility", icon: FileCheck2 },
   { id: "extraction", label: "Extraction", detail: "Evidence lock", icon: Layers3 },
   { id: "quality", label: "Quality appraisal", detail: "Kitchenham rubric", icon: ShieldCheck },
+  { id: "analytics", label: "Analytics", detail: "PRISMA, charts & tables", icon: BarChart3 },
+  { id: "drafting", label: "Drafting", detail: "Grounded text & exports", icon: PencilLine },
 ];
 
 const providerDefaults: Record<LlmProvider, Pick<LlmSettings, "model" | "baseUrl">> = {
@@ -37,11 +43,28 @@ const providerDefaults: Record<LlmProvider, Pick<LlmSettings, "model" | "baseUrl
 interface LayoutProps {
   activeStep: string;
   projectName: string;
+  isDemo: boolean;
+  demoLoading: boolean;
+  demoError: string;
   onNavigate: (step: string) => void;
+  onLoadDemo: () => void;
+  onReturnFromDemo: () => void;
+  onDismissDemoError: () => void;
   children: ReactNode;
 }
 
-export default function Layout({ activeStep, projectName, onNavigate, children }: LayoutProps) {
+export default function Layout({
+  activeStep,
+  projectName,
+  isDemo,
+  demoLoading,
+  demoError,
+  onNavigate,
+  onLoadDemo,
+  onReturnFromDemo,
+  onDismissDemoError,
+  children,
+}: LayoutProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState(getLlmSettings);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -140,7 +163,7 @@ export default function Layout({ activeStep, projectName, onNavigate, children }
 
   return (
     <div className="min-h-screen bg-[#f7f8fc] text-slate-800">
-      <aside className={`fixed inset-y-0 left-0 z-30 flex w-[264px] flex-col border-r border-slate-200/80 bg-white transition-transform md:translate-x-0 ${menuOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"}`}>
+      <aside className={`fixed inset-y-0 left-0 z-30 flex w-[264px] flex-col overflow-y-auto border-r border-slate-200/80 bg-white transition-transform md:translate-x-0 ${menuOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"}`}>
         <div className="flex h-[76px] items-center gap-3 border-b border-slate-100 px-6">
           <div className="grid h-10 w-10 place-items-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-200">
             <BookOpen size={21} strokeWidth={2.2} />
@@ -216,6 +239,16 @@ export default function Layout({ activeStep, projectName, onNavigate, children }
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              aria-label={demoLoading ? "Loading demo review" : isDemo ? "Return to my review" : "Load 5-Paper Demo"}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-100 disabled:opacity-50"
+              disabled={demoLoading}
+              onClick={isDemo ? onReturnFromDemo : onLoadDemo}
+              type="button"
+            >
+              {demoLoading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Sparkles size={14} />}
+              <span className="hidden sm:inline">{demoLoading ? "Loading demo…" : isDemo ? "Return to my review" : "Load 5-Paper Demo"}</span>
+            </button>
             <button className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-slate-300 hover:bg-slate-50" onClick={() => importInput.current?.click()}>
               <ArrowUpFromLine size={14} />
               <span className="hidden sm:inline">Import</span>
@@ -229,15 +262,20 @@ export default function Layout({ activeStep, projectName, onNavigate, children }
           </div>
         </header>
 
-        {(backupMessage || backupError) && (
-          <div className={`mx-4 mt-4 flex items-center justify-between rounded-lg px-4 py-2.5 text-xs sm:mx-8 ${backupError ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`} role={backupError ? "alert" : "status"}>
-            {backupError || backupMessage}
-            <button aria-label="Dismiss message" className="ml-3 opacity-60 hover:opacity-100" onClick={() => { setBackupError(""); setBackupMessage(""); }}>
+        {(backupMessage || backupError || demoError) && (
+          <div className={`mx-4 mt-4 flex items-center justify-between rounded-lg px-4 py-2.5 text-xs sm:mx-8 ${backupError || demoError ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`} role={backupError || demoError ? "alert" : "status"}>
+            {backupError || demoError || backupMessage}
+            <button aria-label="Dismiss message" className="ml-3 opacity-60 hover:opacity-100" onClick={() => { setBackupError(""); setBackupMessage(""); onDismissDemoError(); }}>
               <X size={14} />
             </button>
           </div>
         )}
 
+        {isDemo && (
+          <div className="mx-4 mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-950 sm:mx-8" role="status">
+            <strong>DEMO PROJECT — illustrative only.</strong> Paper excerpts are short page-one samples; preloaded screening decisions and quality scores are examples, not real researcher judgments. This separate project does not change your review.
+          </div>
+        )}
         <main className="mx-auto w-full max-w-[1200px] px-4 pb-16 pt-7 sm:px-8 sm:pt-9">{children}</main>
       </div>
 
@@ -389,6 +427,10 @@ function normalizeImportedPaper(value: unknown): PaperRecord {
   ) {
     throw new Error(`Paper "${value.title}" has invalid page text in the backup.`);
   }
+  const sourceDbs = Array.isArray(value.sourceDbs)
+    ? [...new Set(value.sourceDbs.filter((source): source is string => typeof source === "string" && source.trim().length > 0))]
+    : [];
+  if (!sourceDbs.length) sourceDbs.push(sourceDb);
   return {
     id: value.id,
     projectId: value.projectId,
@@ -400,11 +442,13 @@ function normalizeImportedPaper(value: unknown): PaperRecord {
     abstract: typeof value.abstract === "string" ? value.abstract : "",
     source: typeof value.source === "string" ? value.source : sourceDb,
     sourceDb,
+    sourceDbs,
     pdfFilename: typeof value.pdfFilename === "string" ? value.pdfFilename : null,
     ...(Array.isArray(pages) ? { pages: pages.filter(isPdfPage) } : {}),
     ...(typeof value.openAlexId === "string" ? { openAlexId: value.openAlexId } : {}),
     ...(typeof value.openAccessPdfUrl === "string" ? { openAccessPdfUrl: value.openAccessPdfUrl } : {}),
     ...(typeof value.isRetracted === "boolean" ? { isRetracted: value.isRetracted } : {}),
+    ...(typeof value.venue === "string" ? { venue: value.venue } : {}),
     importedAt: typeof value.importedAt === "string" ? value.importedAt : new Date().toISOString(),
   };
 }

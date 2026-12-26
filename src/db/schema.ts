@@ -7,6 +7,8 @@ export interface ProjectRecord {
   createdAt: string;
   updatedAt: string;
   extractionDefaultsVersion?: number;
+  isDemo?: boolean;
+  prismaChecklist?: Record<string, boolean>;
 }
 
 export interface ProtocolRecord extends ProtocolDraft {
@@ -28,11 +30,13 @@ export interface PaperRecord {
   abstract: string;
   source: string;
   sourceDb: string;
+  sourceDbs?: string[];
   pdfFilename: string | null;
   pages?: Array<{ page: number; text: string }>;
   openAlexId?: string | null;
   openAccessPdfUrl?: string | null;
   isRetracted?: boolean;
+  venue?: string | null;
   importedAt: string;
 }
 
