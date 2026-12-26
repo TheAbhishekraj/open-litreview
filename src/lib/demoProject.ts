@@ -614,15 +614,32 @@ export async function loadShowcaseReference(rawJson: string): Promise<{ project:
   const prefix = (id: string) => `${referenceProjectId}::${id}`;
 
   const paperIdMap = new Map<string, string>();
-  const papers: PaperRecord[] = src.papers.map((paper) => {
+  const papers: PaperRecord[] = src.papers.map((rawPaper) => {
+    const paper = rawPaper as Partial<PaperRecord> & { id: string; title: string };
     const nextId = prefix(paper.id);
     paperIdMap.set(paper.id, nextId);
-    const { ...copy } = paper;
-    delete (copy as PaperRecord).pages;
+    const sourceDb = typeof paper.sourceDb === "string" && paper.sourceDb.trim()
+      ? paper.sourceDb
+      : typeof paper.source === "string" && paper.source.trim()
+        ? paper.source
+        : "Import";
     return {
-      ...copy,
+      ...paper,
       id: nextId,
       projectId: referenceProjectId,
+      title: typeof paper.title === "string" ? paper.title : "Untitled paper",
+      authors: Array.isArray(paper.authors) ? paper.authors : [],
+      year: typeof paper.year === "number" ? paper.year : null,
+      doi: typeof paper.doi === "string" ? paper.doi : null,
+      abstract: typeof paper.abstract === "string" ? paper.abstract : "",
+      source: typeof paper.source === "string" && paper.source.trim() ? paper.source : sourceDb,
+      sourceDb,
+      sourceDbs: Array.isArray(paper.sourceDbs) && paper.sourceDbs.length > 0
+        ? paper.sourceDbs
+        : [sourceDb],
+      pdfFilename: typeof paper.pdfFilename === "string" ? paper.pdfFilename : null,
+      pages: Array.isArray(paper.pages) ? paper.pages : [],
+      importedAt: typeof paper.importedAt === "string" ? paper.importedAt : now,
     };
   });
 
@@ -640,6 +657,10 @@ export async function loadShowcaseReference(rawJson: string): Promise<{ project:
       ...src.protocol,
       id: prefix(src.protocol.id),
       projectId: referenceProjectId,
+      researchQuestions: Array.isArray(src.protocol.researchQuestions) ? src.protocol.researchQuestions : [],
+      searchStrings: Array.isArray(src.protocol.searchStrings) ? src.protocol.searchStrings : [],
+      inclusionCriteria: Array.isArray(src.protocol.inclusionCriteria) ? src.protocol.inclusionCriteria : [],
+      exclusionCriteria: Array.isArray(src.protocol.exclusionCriteria) ? src.protocol.exclusionCriteria : [],
     }
     : null;
 
@@ -680,6 +701,7 @@ export async function loadShowcaseReference(rawJson: string): Promise<{ project:
     id: prefix(score.id),
     projectId: referenceProjectId,
     paperId: paperIdMap.get(score.paperId) ?? prefix(score.paperId),
+    criteria: Array.isArray(score.criteria) ? score.criteria : [],
   }));
 
   await db.transaction(

@@ -113,9 +113,9 @@ export default function ScreeningPage({ projectId, protocol, stage, onNavigate }
       const response = await preScreenPaper({
         stage,
         title: paper.title,
-        authors: paper.authors,
+        authors: paper.authors ?? [],
         year: paper.year,
-        abstract: paper.abstract,
+        abstract: paper.abstract ?? "",
         pages: paper.pages ?? [],
         inclusionCriteria: protocol.inclusionCriteria,
         exclusionCriteria: protocol.exclusionCriteria,
@@ -491,7 +491,7 @@ export default function ScreeningPage({ projectId, protocol, stage, onNavigate }
                 const matchingPapers = libraryPapers.filter((paper) => (
                   !query
                   || paper.title.toLowerCase().includes(query)
-                  || paper.authors.some((author) => author.toLowerCase().includes(query))
+                  || (paper.authors ?? []).some((author) => author.toLowerCase().includes(query))
                   || Boolean(paper.doi?.toLowerCase().includes(query))
                 ));
                 return (
@@ -728,7 +728,7 @@ function ScreeningCard({
             {paper.isRetracted && <RetractionBadge />}
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            {paper.authors.join(", ") || "Author not recorded"}{paper.year ? ` · ${paper.year}` : ""}
+            {(paper.authors ?? []).join(", ") || "Author not recorded"}{paper.year ? ` · ${paper.year}` : ""}
           </p>
           {stage === "title-abstract" ? (
             <div className="mt-4 max-h-64 overflow-auto rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">

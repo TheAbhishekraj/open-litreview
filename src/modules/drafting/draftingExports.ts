@@ -69,13 +69,13 @@ export function getTableGrid(table: AnalyticsTable): { headers: string[]; rows: 
 }
 
 export function generateMethodologyEthicsAppendix(protocol: ProtocolRecord | null): string {
-  const researchQuestions = protocol?.researchQuestions.filter(Boolean).map((item) => `- ${item}`).join("\n")
+  const researchQuestions = (protocol?.researchQuestions ?? []).filter(Boolean).map((item) => `- ${item}`).join("\n")
     || "- [Research questions to be confirmed]";
-  const searchStrings = protocol?.searchStrings.filter(Boolean).map((item) => `- ${item}`).join("\n")
+  const searchStrings = (protocol?.searchStrings ?? []).filter(Boolean).map((item) => `- ${item}`).join("\n")
     || "- [Add the final search strings and databases]";
-  const inclusion = protocol?.inclusionCriteria.filter(Boolean).map((item) => `- ${item}`).join("\n")
+  const inclusion = (protocol?.inclusionCriteria ?? []).filter(Boolean).map((item) => `- ${item}`).join("\n")
     || "- [Add the protocol's inclusion criteria]";
-  const exclusion = protocol?.exclusionCriteria.filter(Boolean).map((item) => `- ${item}`).join("\n")
+  const exclusion = (protocol?.exclusionCriteria ?? []).filter(Boolean).map((item) => `- ${item}`).join("\n")
     || "- [Add the protocol's exclusion criteria]";
   const startYear = protocol?.startYear;
   const endYear = protocol?.endYear;
@@ -132,7 +132,7 @@ export function buildMarkdownExport(
   });
   const references = [...new Map(evidence.map(({ paper, citeKey }) => [paper.id, { paper, citeKey }])).values()]
     .map(({ paper, citeKey }) => {
-      const authors = paper.authors.join(", ") || "Author unavailable";
+      const authors = (paper.authors ?? []).join(", ") || "Author unavailable";
       const details = [authors, paper.year ? `(${paper.year})` : "", paper.title, paper.doi ? `https://doi.org/${paper.doi}` : ""]
         .filter(Boolean)
         .join(". ");
@@ -203,7 +203,7 @@ export function buildLatexExport(
   ].join("\n\n");
   const bib = selectedPapers.map((paper) => {
     const item = evidence.find((candidate) => candidate.paper.id === paper.id);
-    const author = paper.authors.length ? paper.authors.map(escapeBibField).join(" and ") : "Unknown";
+    const author = (paper.authors ?? []).length ? (paper.authors ?? []).map(escapeBibField).join(" and ") : "Unknown";
     return [
       `@misc{${item?.citeKey ?? "unknown"},`,
       `  author = {${author}},`,
@@ -253,7 +253,7 @@ export async function buildWordExport(
   const references = [...new Map(evidence.map(({ paper, citeKey }) => [paper.id, { paper, citeKey }])).values()];
   children.push(...(references.length
     ? references.map(({ paper, citeKey }) => new Paragraph(
-        `[${citeKey}] ${paper.authors.join(", ") || "Author unavailable"}${paper.year ? ` (${paper.year})` : ""}. ${paper.title}.${paper.doi ? ` https://doi.org/${paper.doi}` : ""}`,
+        `[${citeKey}] ${(paper.authors ?? []).join(", ") || "Author unavailable"}${paper.year ? ` (${paper.year})` : ""}. ${paper.title}.${paper.doi ? ` https://doi.org/${paper.doi}` : ""}`,
       ))
     : [new Paragraph("No selected verified sources.")]));
   children.push(new Paragraph({ text: "Appendix. Methodology and AI Ethics Disclosure", heading: HeadingLevel.HEADING_1 }));

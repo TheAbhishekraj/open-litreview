@@ -173,7 +173,7 @@ export async function validateDraftIntegrity(
 }
 
 function fallbackCitationKey(paper: PaperRecord): string {
-  const lastName = paper.authors[0]?.split(/[\s,]+/).filter(Boolean).pop() ?? "paper";
+  const lastName = paper.authors?.[0]?.split(/[\s,]+/).filter(Boolean).pop() ?? "paper";
   return `${lastName}${paper.year ?? "nd"}${shortId(paper.id)}`;
 }
 

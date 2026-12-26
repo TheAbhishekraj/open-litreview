@@ -340,7 +340,7 @@ export function computeOrganicStats(
   const scoreTotals = new Map<number, number>();
   for (const assessment of humanQualityScores) {
     const paper = paperById.get(assessment.paperId);
-    for (const criterion of assessment.criteria) {
+    for (const criterion of assessment.criteria ?? []) {
       if (criterion.score === null || !Number.isFinite(criterion.score)) continue;
       qualityHeatmap.push({
         paperId: assessment.paperId,
@@ -350,7 +350,7 @@ export function computeOrganicStats(
         score: criterion.score,
       });
     }
-    const total = assessment.criteria.reduce(
+    const total = (assessment.criteria ?? []).reduce(
       (sum, criterion) => sum + (criterion.score !== null && Number.isFinite(criterion.score) ? criterion.score : 0),
       0,
     );
@@ -551,7 +551,7 @@ export function buildStandardTables(snapshot: OrganicAnalyticsSnapshot): Analyti
     snapshot.qualityScores.filter((record) => Boolean(record.humanConfirmedAt) && includedIds.has(record.paperId)),
   )) {
     const paper = papersById.get(score.paperId);
-    for (const criterion of score.criteria) {
+    for (const criterion of score.criteria ?? []) {
       qualityRows.push([
         paper ? citation(paper) : score.paperId,
         paper?.title ?? "",

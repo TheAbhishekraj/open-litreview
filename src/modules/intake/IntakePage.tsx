@@ -504,7 +504,7 @@ export default function IntakePage({ projectId, protocol }: IntakePageProps) {
               const matchingPapers = papers.filter((paper) => (
                 !queryText
                 || paper.title.toLowerCase().includes(queryText)
-                || paper.authors.some((author) => author.toLowerCase().includes(queryText))
+                || (paper.authors ?? []).some((author) => author.toLowerCase().includes(queryText))
                 || Boolean(paper.doi?.toLowerCase().includes(queryText))
               ));
               return (
@@ -627,7 +627,7 @@ function SearchResults({
                 {candidate.isRetracted && <RetractionBadge />}
               </div>
               <div className="mt-1 text-[10px] leading-relaxed text-slate-400">
-                {[candidate.authors.slice(0, 3).join(", "), candidate.year, candidate.doi].filter(Boolean).join(" · ") || "No author or publication metadata"}
+                {[(candidate.authors ?? []).slice(0, 3).join(", "), candidate.year, candidate.doi].filter(Boolean).join(" · ") || "No author or publication metadata"}
               </div>
               {candidate.abstract && <p className="mt-2 line-clamp-3 text-[10px] leading-relaxed text-slate-500">{candidate.abstract}</p>}
               <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -673,7 +673,7 @@ function LibraryPaper({
           {paper.isRetracted && <RetractionBadge />}
         </div>
         <p className="mt-1 text-[10px] leading-relaxed text-slate-400">
-          {[paper.authors.slice(0, 4).join(", "), paper.year, paper.sourceDb, paper.doi, paper.pdfFilename].filter(Boolean).join(" · ")}
+          {[(paper.authors ?? []).slice(0, 4).join(", "), paper.year, paper.sourceDb, paper.doi, paper.pdfFilename].filter(Boolean).join(" · ")}
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {paper.pages?.length ? <span className="rounded-full bg-slate-100 px-2 py-1 text-[9px] font-semibold text-slate-500">{paper.pages.length} PDF pages extracted</span> : null}

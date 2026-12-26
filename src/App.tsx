@@ -13,6 +13,7 @@ import {
   Sparkles,
   WandSparkles,
 } from "lucide-react";
+import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/Layout";
 import { db, ensureDefaultProject, type ProjectRecord, type ProtocolRecord } from "./db/schema";
 import { loadDemoProject, loadShowcaseReference } from "./lib/demoProject";
@@ -259,6 +260,7 @@ export default function App() {
       projectId={project?.id ?? null}
       projectName={project?.name ?? "Loading review…"}
     >
+      <ErrorBoundary resetKey={`${activeStep}:${project?.id ?? ""}`}>
       {activeStep === "protocol" ? (
         <ProtocolPage
           aiLoading={aiLoading}
@@ -330,6 +332,7 @@ export default function App() {
       ) : (
         <ComingSoonPage step={activeStep} onReturn={() => setActiveStep("protocol")} />
       )}
+      </ErrorBoundary>
     </Layout>
   );
 }
