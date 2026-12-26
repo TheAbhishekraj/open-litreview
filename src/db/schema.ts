@@ -8,6 +8,7 @@ export interface ProjectRecord {
   updatedAt: string;
   extractionDefaultsVersion?: number;
   isDemo?: boolean;
+  isShowcaseReference?: boolean;
   prismaChecklist?: Record<string, boolean>;
 }
 

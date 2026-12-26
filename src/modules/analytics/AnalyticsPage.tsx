@@ -4,6 +4,7 @@ import {
   BarChart,
   CartesianGrid,
   ComposedChart,
+  Legend,
   Line,
   ResponsiveContainer,
   Tooltip,
@@ -92,7 +93,7 @@ export default function AnalyticsPage({ projectId, protocol }: AnalyticsPageProp
   return (
     <main className="space-y-6 p-4 sm:p-6">
       <header>
-        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-600">Step 5 · Analytics</p>
+        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-600">Step 7 · Analytics</p>
         <h1 className="mt-1 text-2xl font-bold text-slate-900">Review analytics and evidence</h1>
         <p className="mt-2 max-w-3xl text-sm text-slate-600">
           Descriptive results use project records stored locally. Evidence cells require human verification and a matching quotation/page in the stored PDF text.
@@ -118,18 +119,31 @@ export default function AnalyticsPage({ projectId, protocol }: AnalyticsPageProp
 
       <div className="grid gap-5 xl:grid-cols-2">
         <AnalyticsChart id="annual-publications" title="Annual publications, YoY growth, and cumulative total" description={snapshot.stats.cagr === null ? "YoY growth is undefined when the prior-year baseline is zero; CAGR is not calculable from the observed publication years." : `Observed publication-count CAGR: ${formatNumber(snapshot.stats.cagr)}%. YoY growth is undefined when the prior-year baseline is zero.`}>
-          <ResponsiveContainer width="100%" height={300}>
-            <ComposedChart data={snapshot.stats.annualPublications} margin={{ top: 12, right: 18, bottom: 8, left: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" />
-              <XAxis dataKey="year" />
-              <YAxis yAxisId="count" allowDecimals={false} />
-              <YAxis yAxisId="growth" orientation="right" />
-              <Tooltip />
-              <Bar yAxisId="count" dataKey="count" name="Papers per year" fill="#6366f1" />
-              <Line yAxisId="count" dataKey="cumulative" name="Cumulative papers" stroke="#0f766e" strokeWidth={2} />
-              <Line yAxisId="growth" dataKey="yearOverYearPercent" name="YoY growth (%)" stroke="#d97706" strokeWidth={2} dot={false} />
-            </ComposedChart>
-          </ResponsiveContainer>
+          {(() => {
+            const yoyAxis = computeYoyAxis(snapshot.stats.annualPublications);
+            return (
+              <ResponsiveContainer width="100%" height={320}>
+                <ComposedChart data={snapshot.stats.annualPublications} margin={{ top: 12, right: 24, bottom: 8, left: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="year" />
+                  <YAxis yAxisId="count" allowDecimals={false} />
+                  <YAxis
+                    yAxisId="growth"
+                    orientation="right"
+                    domain={yoyAxis.domain}
+                    ticks={yoyAxis.ticks}
+                    tickFormatter={(value: number) => `${value}%`}
+                    width={54}
+                  />
+                  <Tooltip formatter={(value, name) => (name === "YoY growth (%)" && typeof value === "number" ? `${formatNumber(value)}%` : value)} />
+                  <Legend wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }} />
+                  <Bar yAxisId="count" dataKey="count" name="Papers per year" fill="#6366f1" />
+                  <Line yAxisId="count" dataKey="cumulative" name="Cumulative papers" stroke="#0f766e" strokeWidth={2} />
+                  <Line yAxisId="growth" dataKey="yearOverYearPercent" name="YoY growth (%)" stroke="#d97706" strokeWidth={2} connectNulls={false} dot={{ r: 3 }} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            );
+          })()}
           {!snapshot.stats.annualPublications.length && <EmptyChart>No included papers with a recorded publication year.</EmptyChart>}
         </AnalyticsChart>
 
@@ -147,13 +161,14 @@ export default function AnalyticsPage({ projectId, protocol }: AnalyticsPageProp
         </AnalyticsChart>
 
         <AnalyticsChart id="source-yield" title="Search source yield" description="Precision is included papers divided by identified/retrieved records. Papers with multiple recorded retrieval sources contribute to each source's included count.">
-          <ResponsiveContainer width="100%" height={300}>
-            <ComposedChart data={snapshot.stats.sourceYield} margin={{ top: 12, right: 18, bottom: 8, left: 0 }}>
+          <ResponsiveContainer width="100%" height={330}>
+            <ComposedChart data={snapshot.stats.sourceYield} margin={{ top: 12, right: 24, bottom: 16, left: 0 }}>
               <CartesianGrid strokeDasharray="3 3" />
-              <XAxis dataKey="source" angle={-15} textAnchor="end" height={65} interval={0} />
+              <XAxis dataKey="source" angle={-15} textAnchor="end" height={58} interval={0} />
               <YAxis yAxisId="count" allowDecimals={false} />
-              <YAxis yAxisId="precision" orientation="right" unit="%" />
-              <Tooltip />
+              <YAxis yAxisId="precision" orientation="right" domain={[0, 100]} unit="%" width={48} />
+              <Tooltip formatter={(value, name) => (String(name).includes("%") && typeof value === "number" ? `${formatNumber(value)}%` : value)} />
+              <Legend wrapperStyle={{ fontSize: "12px", paddingTop: "10px" }} />
               <Bar yAxisId="count" dataKey="identified" name="Identified" fill="#6366f1" />
               <Bar yAxisId="count" dataKey="uniqueAdded" name="Unique added" fill="#14b8a6" />
               <Bar yAxisId="count" dataKey="duplicatesRemoved" name="Duplicates removed" fill="#f59e0b" />
@@ -235,28 +250,8 @@ export default function AnalyticsPage({ projectId, protocol }: AnalyticsPageProp
         {!snapshot.stats.network.nodes.length && <EmptyChart>No verified evidence claims are available for a term network.</EmptyChart>}
       </AnalyticsChart>
 
-      <AnalyticsChart id="numeric-column-statistics" title="Numeric extraction-column statistics" description="Values are parsed from verified claims only. Empty statistics are not imputed.">
+      <AnalyticsChart id="numeric-column-statistics" title="Numeric extraction-column statistics" description="Values are parsed from verified claims only (standalone calendar years 1900–2099 are ignored). Empty statistics are not imputed.">
         <NumericStatsSvg snapshot={snapshot} />
-        <div className="overflow-x-auto">
-          <table className="min-w-full border-collapse text-left text-sm">
-            <thead><tr>{["Column", "n", "Mean", "Median", "SD", "IQR", "Min", "Max"].map((header) => <th key={header} className="border-b px-3 py-2 font-semibold">{header}</th>)}</tr></thead>
-            <tbody>
-              {snapshot.stats.numericColumns.map((item) => (
-                <tr key={item.columnKey}>
-                  <td className="border-b px-3 py-2">{item.label}</td>
-                  <td className="border-b px-3 py-2">{item.n}</td>
-                  <td className="border-b px-3 py-2">{formatNullable(item.mean)}</td>
-                  <td className="border-b px-3 py-2">{formatNullable(item.median)}</td>
-                  <td className="border-b px-3 py-2">{formatNullable(item.standardDeviation)}</td>
-                  <td className="border-b px-3 py-2">{formatNullable(item.iqr)}</td>
-                  <td className="border-b px-3 py-2">{formatNullable(item.min)}</td>
-                  <td className="border-b px-3 py-2">{formatNullable(item.max)}</td>
-                </tr>
-              ))}
-              {!snapshot.stats.numericColumns.length && <tr><td className="px-3 py-4 text-slate-500" colSpan={8}>No numeric values were parsed from verified extraction claims.</td></tr>}
-            </tbody>
-          </table>
-        </div>
       </AnalyticsChart>
 
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -307,14 +302,17 @@ function Metric({ label, value }: { label: string; value: number }) {
 function AnalyticsChart({ id, title, description, children }: { id: string; title: string; description?: string; children: ReactNode }) {
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-        <div><h2 className="font-semibold text-slate-900">{title}</h2>{description && <p className="mt-1 text-sm text-slate-600">{description}</p>}</div>
-        <div className="flex gap-2">
+      <div className="mb-3 flex flex-nowrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="font-semibold text-slate-900">{title}</h2>
+          {description && <p className="mt-1 text-sm text-slate-600">{description}</p>}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
           <button type="button" className={exportButtonStyle} onClick={() => downloadChart(id, "svg")}>SVG</button>
           <button type="button" className={exportButtonStyle} onClick={() => downloadChart(id, "png")}>PNG</button>
         </div>
       </div>
-      <div id={`chart-${id}`} className="relative min-h-[300px] w-full">
+      <div id={`chart-${id}`} className="relative min-h-[260px] w-full">
         {children}
       </div>
     </section>
@@ -483,35 +481,56 @@ function GapMap({ snapshot, xColumn, yColumn, mode }: { snapshot: OrganicAnalyti
 function EvidenceNetwork({ snapshot }: { snapshot: OrganicAnalyticsSnapshot }) {
   const { nodes, edges } = snapshot.stats.network;
   if (!nodes.length) return <div className="h-[400px]" />;
-  const width = 900;
-  const height = 420;
+  const width = 960;
+  const height = 560;
   const cx = width / 2;
   const cy = height / 2;
-  const radius = Math.min(165, 48 + nodes.length * 4);
+  const radius = Math.min(185, 72 + nodes.length * 4.5);
   const positions = new Map(nodes.map((node, index) => {
     const angle = (2 * Math.PI * index) / nodes.length - Math.PI / 2;
-    return [node.term, { x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) }] as const;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    return [
+      node.term,
+      {
+        x: cx + radius * cos,
+        y: cy + radius * sin,
+        cos,
+        sin,
+      },
+    ] as const;
   }));
   const maxWeight = Math.max(...nodes.map((node) => node.weight));
   return (
-    <div className="overflow-x-auto">
-      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Verified evidence TF-IDF term co-occurrence network">
+    <div className="w-full overflow-hidden">
+      <svg
+        className="mx-auto block h-auto w-full max-w-[960px]"
+        viewBox={`0 0 ${width} ${height}`}
+        preserveAspectRatio="xMidYMid meet"
+        role="img"
+        aria-label="Verified evidence TF-IDF term co-occurrence network"
+      >
         <rect width={width} height={height} fill="#fff" />
         {edges.map((edge) => {
           const source = positions.get(edge.source);
           const target = positions.get(edge.target);
           if (!source || !target) return null;
-          return <line key={`${edge.source}-${edge.target}`} x1={source.x} y1={source.y} x2={target.x} y2={target.y} stroke="#94a3b8" strokeWidth={Math.min(4, 0.7 + edge.weight)} opacity="0.45">
+          return <line key={`${edge.source}-${edge.target}`} x1={source.x} y1={source.y} x2={target.x} y2={target.y} stroke="#94a3b8" strokeWidth={Math.min(4, 0.7 + edge.weight)} opacity="0.4">
             <title>{`${edge.source} ↔ ${edge.target}: co-occur in ${edge.weight} included paper${edge.weight === 1 ? "" : "s"}`}</title>
           </line>;
         })}
         {nodes.map((node) => {
           const position = positions.get(node.term)!;
-          const r = 7 + (node.weight / maxWeight) * 12;
+          const r = 6 + (node.weight / maxWeight) * 11;
+          const labelOffset = r + 10;
+          const lx = position.x + position.cos * labelOffset;
+          const ly = position.y + position.sin * labelOffset;
+          const textAnchor = position.cos > 0.25 ? "start" : position.cos < -0.25 ? "end" : "middle";
+          const dy = position.sin > 0.35 ? "0.75em" : position.sin < -0.35 ? "-0.15em" : "0.35em";
           return <g key={node.term} tabIndex={0} role="img" aria-label={`${node.term}, TF-IDF weight ${formatNumber(node.weight)}`}>
             <title>{`${node.term}: TF-IDF weight ${formatNumber(node.weight)}`}</title>
-            <circle cx={position.x} cy={position.y} r={r} fill="#6366f1" fillOpacity="0.82" />
-            <text x={position.x} y={position.y + r + 14} textAnchor="middle" fontSize="11" fill="#1e293b">{node.term}</text>
+            <circle cx={position.x} cy={position.y} r={r} fill="#6366f1" fillOpacity="0.85" stroke="#fff" strokeWidth="1.5" />
+            <text x={lx} y={ly} dy={dy} textAnchor={textAnchor} fontSize="11.5" fontWeight="500" fill="#1e293b">{node.term}</text>
           </g>;
         })}
       </svg>
@@ -521,10 +540,10 @@ function EvidenceNetwork({ snapshot }: { snapshot: OrganicAnalyticsSnapshot }) {
 
 function NumericStatsSvg({ snapshot }: { snapshot: OrganicAnalyticsSnapshot }) {
   const headers = ["Column", "n", "Mean", "Median", "SD", "IQR", "Min", "Max"];
-  const columnWidths = [250, 80, 110, 110, 110, 110, 110, 110];
-  const rowHeight = 34;
-  const width = columnWidths.reduce((sum, value) => sum + value, 0);
-  const height = rowHeight * (snapshot.stats.numericColumns.length + 1);
+  const columnWidths = [250, 72, 106, 106, 106, 106, 106, 106];
+  const rowHeight = 36;
+  const width = columnWidths.reduce((sum, value) => sum + value, 0) + 2;
+  const height = rowHeight * (Math.max(1, snapshot.stats.numericColumns.length) + 1) + 2;
   const rows = snapshot.stats.numericColumns.map((item) => [
     item.label,
     String(item.n),
@@ -535,19 +554,42 @@ function NumericStatsSvg({ snapshot }: { snapshot: OrganicAnalyticsSnapshot }) {
     formatNullable(item.min),
     formatNullable(item.max),
   ]);
-  if (!rows.length) rows.push(["No numeric values in verified extraction claims", "", "", "", "", "", "", ""]);
+  if (!rows.length) rows.push(["No numeric values in verified extraction claims", "—", "—", "—", "—", "—", "—", "—"]);
   return (
-    <div className="overflow-x-auto">
-      <svg width={width} height={height} role="img" aria-label="Summary statistics for numeric extraction values">
+    <div className="w-full overflow-hidden">
+      <svg
+        className="block h-auto w-full"
+        viewBox={`0 0 ${width} ${height}`}
+        preserveAspectRatio="xMidYMid meet"
+        role="img"
+        aria-label="Summary statistics for numeric extraction values"
+      >
         {[headers, ...rows].map((row, rowIndex) => {
-          let x = 0;
+          let x = 1;
           return <g key={rowIndex}>
             {row.map((value, columnIndex) => {
               const cellX = x;
-              x += columnWidths[columnIndex];
+              const colWidth = columnWidths[columnIndex];
+              x += colWidth;
               return <g key={columnIndex}>
-                <rect x={cellX} y={rowIndex * rowHeight} width={columnWidths[columnIndex]} height={rowHeight} fill={rowIndex === 0 ? "#eef2ff" : "#fff"} stroke="#cbd5e1" />
-                <text x={cellX + 8} y={rowIndex * rowHeight + 22} fontSize="11" fontWeight={rowIndex === 0 ? "700" : "400"} fill="#1e293b">{truncate(value, columnIndex === 0 ? 35 : 14)}</text>
+                <rect
+                  x={cellX}
+                  y={1 + rowIndex * rowHeight}
+                  width={colWidth}
+                  height={rowHeight}
+                  fill={rowIndex === 0 ? "#eef2ff" : rowIndex % 2 === 0 ? "#f8fafc" : "#fff"}
+                  stroke="#cbd5e1"
+                />
+                <text
+                  x={columnIndex === 0 ? cellX + 10 : cellX + colWidth - 10}
+                  y={1 + rowIndex * rowHeight + 23}
+                  textAnchor={columnIndex === 0 ? "start" : "end"}
+                  fontSize="12"
+                  fontWeight={rowIndex === 0 ? "700" : "400"}
+                  fill="#1e293b"
+                >
+                  {truncate(value, columnIndex === 0 ? 34 : 14)}
+                </text>
               </g>;
             })}
           </g>;
@@ -652,6 +694,16 @@ function EvidenceDrawer({
           <dd className="break-all text-slate-900">{doiUrl
             ? <a href={doiUrl} target="_blank" rel="noreferrer" className="text-indigo-700 underline">{doi}</a>
             : "Not recorded"}</dd>
+          {paper?.openAccessPdfUrl && (
+            <>
+              <dt className="font-semibold text-slate-700">Open-access PDF</dt>
+              <dd className="break-all text-slate-900">
+                <a href={paper.openAccessPdfUrl} target="_blank" rel="noreferrer" className="text-indigo-700 underline">
+                  {paper.openAccessPdfUrl}
+                </a>
+              </dd>
+            </>
+          )}
           <dt className="font-semibold text-slate-700">BibTeX key</dt>
           <dd className="text-slate-900">{paper?.bibtexKey || "Not recorded"}</dd>
         </dl>
@@ -685,6 +737,28 @@ function formatNumber(value: number): string {
 
 function formatPercent(value: number | null): string {
   return value === null ? "—" : `${formatNumber(value * 100)}%`;
+}
+
+function computeYoyAxis(
+  rows: OrganicAnalyticsSnapshot["stats"]["annualPublications"],
+): { domain: [number, number]; ticks: number[] } {
+  const values = rows
+    .map((row) => row.yearOverYearPercent)
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  if (!values.length) {
+    return { domain: [-100, 100], ticks: [-100, -50, 0, 50, 100] };
+  }
+  const rawMin = Math.min(0, ...values);
+  const rawMax = Math.max(0, ...values);
+  const span = rawMax - rawMin || 100;
+  const step = Math.max(25, Math.ceil(span / 4 / 25) * 25);
+  const min = Math.floor((rawMin - step * 0.25) / step) * step;
+  const max = Math.ceil((rawMax + step * 0.25) / step) * step;
+  const ticks: number[] = [];
+  for (let tick = min; tick <= max; tick += step) {
+    ticks.push(tick);
+  }
+  return { domain: [min, max], ticks };
 }
 
 function truncate(text: string, length: number): string {

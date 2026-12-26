@@ -7,20 +7,24 @@ import {
   Check,
   ChevronDown,
   ClipboardList,
+  Copy,
   FileCheck2,
   FileSearch,
   FlaskConical,
+  FolderOpen,
   Layers3,
   LockKeyhole,
   LoaderCircle,
   Menu,
   PencilLine,
+  Quote,
   Settings2,
   Sparkles,
   ShieldCheck,
   X,
 } from "lucide-react";
 import { db, type BackupData, type BackupTable, type PaperRecord } from "../db/schema";
+import { exportShowcaseBundle } from "../lib/demoProject";
 import { getLlmSettings, saveLlmSettings, type LlmProvider, type LlmSettings } from "../lib/llm";
 
 const workflowSteps = [
@@ -42,35 +46,58 @@ const providerDefaults: Record<LlmProvider, Pick<LlmSettings, "model" | "baseUrl
 
 interface LayoutProps {
   activeStep: string;
+  projectId: string | null;
   projectName: string;
   isDemo: boolean;
+  isShowcaseReference?: boolean;
   demoLoading: boolean;
   demoError: string;
   onNavigate: (step: string) => void;
   onLoadDemo: () => void;
+  onLoadReference: (rawJson: string) => void;
   onReturnFromDemo: () => void;
   onDismissDemoError: () => void;
   children: ReactNode;
 }
 
+const GITHUB_REPO_URL = "https://github.com/TheAbhishekraj/open-litreview";
+
+const CITATION_BIBTEX = `@software{raj2026openlitreview,
+  author = {Raj, Abhishek},
+  title = {OpenLitReview},
+  year = {2026},
+  month = {12},
+  version = {1.0.0},
+  url = {https://theabhishekraj.github.io/open-litreview/},
+  repository = {https://github.com/TheAbhishekraj/open-litreview},
+  license = {MIT}
+}`;
+
+const CITATION_APA = "Raj, A. (2026). OpenLitReview (Version 1.0.0) [Computer software]. https://github.com/TheAbhishekraj/open-litreview";
+
 export default function Layout({
   activeStep,
+  projectId,
   projectName,
   isDemo,
+  isShowcaseReference = false,
   demoLoading,
   demoError,
   onNavigate,
   onLoadDemo,
+  onLoadReference,
   onReturnFromDemo,
   onDismissDemoError,
   children,
 }: LayoutProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [citeOpen, setCiteOpen] = useState(false);
   const [settings, setSettings] = useState(getLlmSettings);
   const [menuOpen, setMenuOpen] = useState(false);
   const [backupMessage, setBackupMessage] = useState("");
   const [backupError, setBackupError] = useState("");
   const importInput = useRef<HTMLInputElement>(null);
+  const referenceInput = useRef<HTMLInputElement>(null);
 
   async function exportBackup() {
     setBackupMessage("");
@@ -102,6 +129,44 @@ export default function Layout({
       setBackupMessage("Backup exported.");
     } catch (error) {
       setBackupError(error instanceof Error ? error.message : "Could not export the backup.");
+    }
+  }
+
+  async function handleExportShowcase() {
+    if (!projectId) return;
+    setBackupMessage("");
+    setBackupError("");
+    try {
+      const bundle = await exportShowcaseBundle(projectId);
+      const safeName = (bundle.data.project.name || "slr-showcase")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 48) || "slr-showcase";
+      const url = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `openlitreview-showcase-${safeName}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      setBackupMessage("Copyright-safe Showcase Demo (.json) exported with full PDF page text stripped.");
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : "Could not export the showcase demo.");
+    }
+  }
+
+  async function handleLoadReferenceFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setBackupMessage("");
+    setBackupError("");
+    try {
+      const text = await file.text();
+      onLoadReference(text);
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : "Could not read the selected reference file.");
+    } finally {
+      event.target.value = "";
     }
   }
 
@@ -222,6 +287,28 @@ export default function Layout({
             <span className="flex-1 text-xs font-semibold">Settings</span>
             <ChevronDown size={14} className="-rotate-90 text-slate-300" />
           </button>
+          <button
+            className="mt-1 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-slate-500 hover:bg-indigo-50 hover:text-indigo-700"
+            onClick={() => setCiteOpen(true)}
+            type="button"
+          >
+            <Quote size={16} />
+            <span className="flex-1 text-xs font-semibold">Cite OpenLitReview</span>
+          </button>
+          <div className="mt-3 border-t border-slate-100 px-2 pt-3 text-[10px] leading-relaxed text-slate-400">
+            <div>
+              Created by{" "}
+              <a
+                className="font-semibold text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-indigo-600"
+                href={GITHUB_REPO_URL}
+                rel="noreferrer"
+                target="_blank"
+              >
+                Abhishek Raj
+              </a>
+              {" · Open Source (MIT)"}
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -238,7 +325,7 @@ export default function Layout({
               <div className="truncate text-sm font-semibold text-slate-700">{projectName}</div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               aria-label={demoLoading ? "Loading demo review" : isDemo ? "Return to my review" : "Load 5-Paper Demo"}
               className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-100 disabled:opacity-50"
@@ -249,9 +336,41 @@ export default function Layout({
               {demoLoading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Sparkles size={14} />}
               <span className="hidden sm:inline">{demoLoading ? "Loading demo…" : isDemo ? "Return to my review" : "Load 5-Paper Demo"}</span>
             </button>
-            <button className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-slate-300 hover:bg-slate-50" onClick={() => importInput.current?.click()}>
+            <button
+              aria-label="Load SLR Reference (.json)"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-50"
+              disabled={demoLoading}
+              onClick={() => referenceInput.current?.click()}
+              title="Load a copyright-safe SLR showcase bundle (.json) as an isolated reference project"
+              type="button"
+            >
+              <FolderOpen size={14} />
+              <span className="hidden xl:inline">Load SLR Reference (.json)</span>
+              <span className="hidden sm:inline xl:hidden">Load Ref</span>
+            </button>
+            <button
+              aria-label="Cite OpenLitReview"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700"
+              onClick={() => setCiteOpen(true)}
+              type="button"
+            >
+              <Quote size={14} />
+              <span className="hidden lg:inline">Cite</span>
+            </button>
+            <button className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-slate-300 hover:bg-slate-50" onClick={() => importInput.current?.click()} title="Import a full OpenLitReview backup (.json)">
               <ArrowUpFromLine size={14} />
-              <span className="hidden sm:inline">Import</span>
+              <span className="hidden md:inline">Import</span>
+            </button>
+            <button
+              className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-700 shadow-sm transition hover:bg-emerald-100 disabled:opacity-50"
+              disabled={!projectId}
+              onClick={() => void handleExportShowcase()}
+              title="Export copyright-safe showcase bundle (strips raw full PDF page text)"
+              type="button"
+            >
+              <ArrowDownToLine size={14} />
+              <span className="hidden 2xl:inline">Export Showcase Demo (.json)</span>
+              <span className="hidden md:inline 2xl:hidden">Showcase JSON</span>
             </button>
             <button className="flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-[11px] font-semibold text-white shadow-sm transition hover:bg-slate-700" onClick={exportBackup}>
               <ArrowDownToLine size={14} />
@@ -259,6 +378,7 @@ export default function Layout({
               <span className="sm:hidden">Export</span>
             </button>
             <input accept="application/json,.json" className="hidden" onChange={importBackup} ref={importInput} type="file" />
+            <input accept="application/json,.json" className="hidden" onChange={handleLoadReferenceFile} ref={referenceInput} type="file" />
           </div>
         </header>
 
@@ -273,10 +393,49 @@ export default function Layout({
 
         {isDemo && (
           <div className="mx-4 mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-950 sm:mx-8" role="status">
-            <strong>DEMO PROJECT — illustrative only.</strong> Paper excerpts are short page-one samples; preloaded screening decisions and quality scores are examples, not real researcher judgments. This separate project does not change your review.
+            {isShowcaseReference ? (
+              <>
+                <strong>SLR REFERENCE PROJECT — read-only showcase bundle.</strong> Raw full PDF page text has been stripped for copyright-safe sharing; metadata, DOIs, PRISMA counts, screening logs, verified short verbatim quotes, page numbers, and quality scores are preserved. This isolated project does not overwrite your active review.
+              </>
+            ) : (
+              <>
+                <strong>DEMO PROJECT — illustrative only.</strong> Paper excerpts are short page-one samples with human-verified extraction cells, paired AI-vs-Human screening logs, PRISMA exclusions, and confirmed quality scores so every chart populates organically. This separate project does not change your review.
+              </>
+            )}
           </div>
         )}
-        <main className="mx-auto w-full max-w-[1200px] px-4 pb-16 pt-7 sm:px-8 sm:pt-9">{children}</main>
+        <main className="mx-auto w-full max-w-[1200px] px-4 pb-10 pt-7 sm:px-8 sm:pt-9">{children}</main>
+        <footer className="mx-auto flex w-full max-w-[1200px] flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 px-4 py-6 text-xs text-slate-500 sm:px-8">
+          <div>
+            Created by{" "}
+            <a
+              className="font-semibold text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-indigo-600"
+              href={GITHUB_REPO_URL}
+              rel="noreferrer"
+              target="_blank"
+            >
+              Abhishek Raj
+            </a>
+            {" · Open Source (MIT)"}
+          </div>
+          <div className="flex items-center gap-3">
+            <a
+              className="hover:text-indigo-600 hover:underline"
+              href={GITHUB_REPO_URL}
+              rel="noreferrer"
+              target="_blank"
+            >
+              GitHub
+            </a>
+            <button
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700"
+              onClick={() => setCiteOpen(true)}
+              type="button"
+            >
+              <Quote size={12} /> Cite OpenLitReview
+            </button>
+          </div>
+        </footer>
       </div>
 
       {settingsOpen && (
@@ -287,6 +446,86 @@ export default function Layout({
           setSettings={setSettings}
         />
       )}
+      {citeOpen && <CiteModal onClose={() => setCiteOpen(false)} />}
+    </div>
+  );
+}
+
+function CiteModal({ onClose }: { onClose: () => void }) {
+  const [copied, setCopied] = useState<"bibtex" | "apa" | null>(null);
+
+  async function copyText(kind: "bibtex" | "apa", text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(kind);
+      window.setTimeout(() => setCopied((current) => (current === kind ? null : current)), 2000);
+    } catch {
+      setCopied(null);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 backdrop-blur-[2px]"
+      onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <section
+        aria-labelledby="cite-title"
+        aria-modal="true"
+        className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl shadow-slate-900/20 sm:p-7"
+        role="dialog"
+      >
+        <div className="mb-5 flex items-start justify-between gap-4">
+          <div>
+            <div className="mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-indigo-600">Software citation · v1.0.0</div>
+            <h2 className="text-xl font-bold tracking-tight text-slate-900" id="cite-title">Cite OpenLitReview</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Matches <code>CITATION.cff</code>. Created by Abhishek Raj · Open Source (MIT).
+            </p>
+          </div>
+          <button aria-label="Close citation dialog" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100" onClick={onClose} type="button">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-600">BibTeX</span>
+              <button
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-indigo-200 hover:text-indigo-700"
+                onClick={() => void copyText("bibtex", CITATION_BIBTEX)}
+                type="button"
+              >
+                {copied === "bibtex" ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+                {copied === "bibtex" ? "Copied" : "Copy"}
+              </button>
+            </div>
+            <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-slate-800">{CITATION_BIBTEX}</pre>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-600">APA (7th ed.)</span>
+              <button
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-indigo-200 hover:text-indigo-700"
+                onClick={() => void copyText("apa", CITATION_APA)}
+                type="button"
+              >
+                {copied === "apa" ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+                {copied === "apa" ? "Copied" : "Copy"}
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-800">{CITATION_APA}</p>
+          </div>
+        </div>
+
+        <div className="mt-5 flex justify-end">
+          <button className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-700" onClick={onClose} type="button">
+            Done
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

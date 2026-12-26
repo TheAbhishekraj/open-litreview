@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import Layout from "./components/Layout";
 import { db, ensureDefaultProject, type ProjectRecord, type ProtocolRecord } from "./db/schema";
-import { loadDemoProject } from "./lib/demoProject";
+import { loadDemoProject, loadShowcaseReference } from "./lib/demoProject";
 import { refineProtocol } from "./lib/llm";
 import { emptyProtocolDraft, type ProtocolDraft } from "./types/protocol";
 
@@ -209,16 +209,54 @@ export default function App() {
     void loadProject();
   }
 
+  async function loadReference(rawJson: string) {
+    setDemoLoading(true);
+    setDemoError("");
+    setError("");
+    setNotice("");
+    try {
+      const refProject = await loadShowcaseReference(rawJson);
+      setProject(refProject.project);
+      setActiveProtocol(refProject.protocol);
+      if (refProject.protocol) {
+        setProtocolId(refProject.protocol.id);
+        setLockedAt(refProject.protocol.lockedAt);
+        setDraft({
+          problemStatement: refProject.protocol.problemStatement,
+          picoc: refProject.protocol.picoc,
+          researchQuestions: refProject.protocol.researchQuestions,
+          searchStrings: refProject.protocol.searchStrings,
+          inclusionCriteria: refProject.protocol.inclusionCriteria,
+          exclusionCriteria: refProject.protocol.exclusionCriteria,
+          startYear: refProject.protocol.startYear,
+          endYear: refProject.protocol.endYear,
+        });
+      } else {
+        setProtocolId(null);
+        setLockedAt(null);
+        setDraft(emptyProtocolDraft());
+      }
+      setActiveStep("analytics");
+    } catch (loadError) {
+      setDemoError(loadError instanceof Error ? loadError.message : "Could not load the SLR reference bundle.");
+    } finally {
+      setDemoLoading(false);
+    }
+  }
+
   return (
     <Layout
       activeStep={activeStep}
       demoError={demoError}
       demoLoading={demoLoading}
       isDemo={project?.isDemo === true}
+      isShowcaseReference={project?.isShowcaseReference === true}
       onDismissDemoError={() => setDemoError("")}
       onLoadDemo={() => void loadDemo()}
+      onLoadReference={(rawJson) => void loadReference(rawJson)}
       onNavigate={navigate}
       onReturnFromDemo={returnFromDemo}
+      projectId={project?.id ?? null}
       projectName={project?.name ?? "Loading review…"}
     >
       {activeStep === "protocol" ? (

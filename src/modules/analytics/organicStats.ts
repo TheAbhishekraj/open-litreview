@@ -97,11 +97,15 @@ export interface OrganicAnalyticsSnapshot {
 }
 
 const stopWords = new Set([
-  "about", "after", "also", "among", "because", "been", "being", "between", "both", "could",
-  "does", "each", "from", "have", "into", "more", "most", "other", "over", "same", "should",
-  "such", "than", "that", "their", "there", "these", "they", "this", "those", "through", "under",
-  "using", "very", "were", "what", "when", "where", "which", "while", "with", "within", "would",
-  "study", "paper", "result", "results", "research", "approach", "method", "methods",
+  "the", "and", "for", "with", "from", "that", "this", "using", "are", "was", "but", "not",
+  "you", "all", "can", "had", "her", "one", "our", "out", "has", "his", "how", "its", "may",
+  "new", "now", "old", "see", "two", "way", "who", "did", "get", "let", "put", "say", "she",
+  "too", "use", "onto", "upon", "then", "them", "some", "only", "just", "like", "make", "many",
+  "much", "well", "about", "after", "also", "among", "because", "been", "being", "between",
+  "both", "could", "does", "each", "have", "into", "more", "most", "other", "over", "same",
+  "should", "such", "than", "their", "there", "these", "they", "those", "through", "under",
+  "very", "were", "what", "when", "where", "which", "while", "within", "would", "study",
+  "paper", "result", "results", "research", "approach", "method", "methods", "used", "based",
 ]);
 
 export async function loadOrganicAnalytics(
@@ -125,14 +129,14 @@ export async function loadOrganicAnalytics(
 
   const paperById = new Map(papers.map((paper) => [paper.id, paper] as const));
   const includedIds = new Set(includedPapers.map((paper) => paper.id));
+  const isShowcaseReference = project?.isShowcaseReference === true;
   const eligibleExtractions = allExtractions.filter((record) => {
     const paper = paperById.get(record.paperId);
-    return Boolean(
-      paper
-      && includedIds.has(record.paperId)
-      && record.humanVerifiedAt
-      && verifyEvidenceQuote(record.quote, record.pageNumber, paper.pages ?? []),
-    );
+    if (!paper || !includedIds.has(record.paperId) || !record.humanVerifiedAt) return false;
+    if (isShowcaseReference && (!paper.pages || paper.pages.length === 0)) {
+      return Boolean(record.quote.trim() && Number.isInteger(record.pageNumber) && (record.pageNumber as number) > 0);
+    }
+    return verifyEvidenceQuote(record.quote, record.pageNumber, paper.pages ?? []);
   }).sort((a, b) =>
     a.paperId.localeCompare(b.paperId)
     || (a.columnKey ?? "").localeCompare(b.columnKey ?? "")
@@ -731,13 +735,15 @@ function buildTermNetwork(extractions: ExtractionRecord[]): OrganicAnalyticsStat
 
 function tokenize(text: string): string[] {
   return (text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])
-    .filter((term) => !stopWords.has(term));
+    .filter((term) => !stopWords.has(term) && !/^\d{4}$/.test(term));
 }
 
 function numbersFromClaim(text: string): number[] {
   const matches = text.match(/-?\d[\d,]*(?:\.\d+)?/g) ?? [];
   return matches
-    .map((item) => Number(item.replace(/,/g, "")))
+    .map((item) => item.replace(/,/g, ""))
+    .filter((cleaned) => !/^(?:19|20)\d{2}$/.test(cleaned))
+    .map(Number)
     .filter((value) => Number.isFinite(value));
 }
 
