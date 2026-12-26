@@ -69,12 +69,32 @@ export function titleSimilarity(left: string, right: string): number {
 
 export function findDuplicate(
   candidate: IntakeCandidate,
-  existing: Array<Pick<PaperRecord, "title" | "doi">>,
-): Pick<PaperRecord, "title" | "doi"> | undefined {
+  existing: PaperRecord[],
+): PaperRecord | undefined {
   const doi = normalizeDoi(candidate.doi);
   if (doi) {
     const doiMatch = existing.find((paper) => normalizeDoi(paper.doi) === doi);
     if (doiMatch) return doiMatch;
   }
   return existing.find((paper) => titleSimilarity(candidate.title, paper.title) > 0.92);
+}
+
+export function findPdfMatch(
+  candidate: IntakeCandidate,
+  existing: PaperRecord[],
+): PaperRecord | undefined {
+  const doi = normalizeDoi(candidate.doi);
+  if (doi) {
+    const doiMatches = existing.filter((paper) => normalizeDoi(paper.doi) === doi);
+    if (doiMatches.length) {
+      return doiMatches.find((paper) => !paper.pages?.length) ?? doiMatches[0];
+    }
+  }
+
+  const titleMatches = existing
+    .map((paper) => ({ paper, similarity: titleSimilarity(candidate.title, paper.title) }))
+    .filter((item) => item.similarity > 0.85)
+    .sort((left, right) => right.similarity - left.similarity);
+  return titleMatches.find((item) => !item.paper.pages?.length)?.paper
+    ?? titleMatches[0]?.paper;
 }

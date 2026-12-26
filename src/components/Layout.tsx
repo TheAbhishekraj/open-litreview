@@ -22,10 +22,10 @@ import { getLlmSettings, saveLlmSettings, type LlmProvider, type LlmSettings } f
 const workflowSteps = [
   { id: "protocol", label: "Protocol", detail: "PICOC & PRISMA-P", icon: FlaskConical },
   { id: "search", label: "Paper intake", detail: "Search & deduplicate", icon: FileSearch },
-  { id: "screening", label: "Screening", detail: "Title & abstract", icon: ClipboardList },
-  { id: "full-text", label: "Full-text", detail: "Eligibility review", icon: FileCheck2 },
+  { id: "screening", label: "Screening", detail: "Stage A · Title & abstract", icon: ClipboardList },
+  { id: "full-text", label: "Full-text", detail: "Stage B · Eligibility", icon: FileCheck2 },
   { id: "extraction", label: "Extraction", detail: "Evidence lock", icon: Layers3 },
-  { id: "quality", label: "Quality appraisal", detail: "Kitchenham checklist", icon: ShieldCheck },
+  { id: "quality", label: "Quality appraisal", detail: "Kitchenham rubric", icon: ShieldCheck },
 ];
 
 const providerDefaults: Record<LlmProvider, Pick<LlmSettings, "model" | "baseUrl">> = {
@@ -60,11 +60,13 @@ export default function Layout({ activeStep, projectName, onNavigate, children }
         intakeLogs: await db.intakeLogs.toArray(),
         screeningLogs: await db.screeningLogs.toArray(),
         extractions: await db.extractions.toArray(),
+        extractionColumns: await db.extractionColumns.toArray(),
+        qualityRubrics: await db.qualityRubrics.toArray(),
         qualityScores: await db.qualityScores.toArray(),
       };
       const backup = {
         format: "openlitreview-backup",
-        version: 2,
+        version: 3,
         exportedAt: new Date().toISOString(),
         data,
       };
@@ -90,7 +92,17 @@ export default function Layout({ activeStep, projectName, onNavigate, children }
       if (!isBackup(parsed)) throw new Error("This file is not a valid OpenLitReview backup.");
       await db.transaction(
         "rw",
-        [db.projects, db.protocols, db.papers, db.intakeLogs, db.screeningLogs, db.extractions, db.qualityScores],
+        [
+          db.projects,
+          db.protocols,
+          db.papers,
+          db.intakeLogs,
+          db.screeningLogs,
+          db.extractions,
+          db.extractionColumns,
+          db.qualityRubrics,
+          db.qualityScores,
+        ],
         async () => {
           for (const table of backupTables) {
             const rows = parsed.data[table] ?? [];
@@ -323,18 +335,29 @@ const backupTables: readonly BackupTable[] = [
   "intakeLogs",
   "screeningLogs",
   "extractions",
+  "extractionColumns",
+  "qualityRubrics",
   "qualityScores",
 ];
 
-function isBackup(value: unknown): value is { data: BackupData } {
-  if (!isRecord(value) || value.format !== "openlitreview-backup" || (value.version !== 1 && value.version !== 2)) {
+function isBackup(value: unknown): value is { version: 1 | 2 | 3; data: BackupData } {
+  if (!isRecord(value) || value.format !== "openlitreview-backup" || (value.version !== 1 && value.version !== 2 && value.version !== 3)) {
     return false;
   }
+  const version = value.version;
   const data = value.data;
   if (!isRecord(data)) return false;
   return backupTables.every((table) => {
     const rows: unknown = data[table];
-    if (table === "intakeLogs" && rows === undefined && value.version === 1) return true;
+    if (
+      rows === undefined
+      && (
+        (table === "intakeLogs" && version === 1)
+        || ((table === "extractionColumns" || table === "qualityRubrics") && version < 3)
+      )
+    ) {
+      return true;
+    }
     return Array.isArray(rows) && rows.every((row) => isRecord(row) && typeof row.id === "string");
   });
 }
@@ -381,6 +404,7 @@ function normalizeImportedPaper(value: unknown): PaperRecord {
     ...(Array.isArray(pages) ? { pages: pages.filter(isPdfPage) } : {}),
     ...(typeof value.openAlexId === "string" ? { openAlexId: value.openAlexId } : {}),
     ...(typeof value.openAccessPdfUrl === "string" ? { openAccessPdfUrl: value.openAccessPdfUrl } : {}),
+    ...(typeof value.isRetracted === "boolean" ? { isRetracted: value.isRetracted } : {}),
     importedAt: typeof value.importedAt === "string" ? value.importedAt : new Date().toISOString(),
   };
 }

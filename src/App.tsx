@@ -19,6 +19,9 @@ import { refineProtocol } from "./lib/llm";
 import { emptyProtocolDraft, type ProtocolDraft } from "./types/protocol";
 
 const IntakePage = lazy(() => import("./modules/intake/IntakePage"));
+const ScreeningPage = lazy(() => import("./modules/screening/ScreeningPage"));
+const ExtractionPage = lazy(() => import("./modules/extraction/ExtractionPage"));
+const QualityPage = lazy(() => import("./modules/extraction/QualityPage"));
 
 const picocLabels = [
   { key: "population", label: "Population", prompt: "Who or what is being studied?", color: "bg-sky-500" },
@@ -187,6 +190,35 @@ export default function App() {
         project ? (
           <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading paper intake…</div>}>
             <IntakePage projectId={project.id} protocol={activeProtocol?.lockedAt ? activeProtocol : null} />
+          </Suspense>
+        ) : (
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading your review…</div>
+        )
+      ) : activeStep === "screening" || activeStep === "full-text" ? (
+        project ? (
+          <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading screening queue…</div>}>
+            <ScreeningPage
+              onNavigate={navigate}
+              projectId={project.id}
+              protocol={activeProtocol?.lockedAt ? activeProtocol : null}
+              stage={activeStep === "screening" ? "title-abstract" : "full-text"}
+            />
+          </Suspense>
+        ) : (
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading your review…</div>
+        )
+      ) : activeStep === "extraction" ? (
+        project ? (
+          <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading evidence extraction…</div>}>
+            <ExtractionPage projectId={project.id} />
+          </Suspense>
+        ) : (
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading your review…</div>
+        )
+      ) : activeStep === "quality" ? (
+        project ? (
+          <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading quality appraisal…</div>}>
+            <QualityPage projectId={project.id} />
           </Suspense>
         ) : (
           <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading your review…</div>

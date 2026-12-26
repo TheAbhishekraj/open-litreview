@@ -12,10 +12,12 @@ import {
   X,
 } from "lucide-react";
 import { db, type PaperRecord, type ProtocolRecord } from "../../db/schema";
+import RetractionBadge from "../../components/RetractionBadge";
 import { buildProtocolSearchTerms, enrichWithCrossref, fetchSnowballCandidates, searchAcademicSources } from "./academicSearch";
 import { parseBibTeX, parseCsv, parseRis } from "./importers";
-import { importCandidates, loadIntakeSummary, recordSearchResults, type ImportResult } from "./intakeStorage";
-import { extractPdfRecord } from "./pdf";
+import { attachPdfToPaper, importCandidates, loadIntakeSummary, recordSearchResults, type ImportResult } from "./intakeStorage";
+import { findPdfMatch } from "./normalization";
+import { extractPdfRecord, isPdfFile } from "./pdf";
 import type { AcademicSearchResults, IntakeCandidate } from "./types";
 
 interface IntakePageProps {
@@ -30,6 +32,21 @@ const emptyResults: AcademicSearchResults = {
   crossrefError: null,
 };
 
+interface PendingPdf {
+  id: string;
+  candidate: IntakeCandidate;
+  fileName: string;
+  searchText: string;
+  selectedPaperId: string;
+}
+
+interface PdfIntakeOutcome {
+  id: string;
+  fileName: string;
+  message: string;
+  kind: "attached" | "already" | "added";
+}
+
 export default function IntakePage({ projectId, protocol }: IntakePageProps) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<AcademicSearchResults>(emptyResults);
@@ -42,6 +59,8 @@ export default function IntakePage({ projectId, protocol }: IntakePageProps) {
   const [handledResults, setHandledResults] = useState<Record<string, string>>({});
   const [snowballing, setSnowballing] = useState<Record<string, boolean>>({});
   const [processingFiles, setProcessingFiles] = useState("");
+  const [pendingPdfs, setPendingPdfs] = useState<PendingPdf[]>([]);
+  const [pdfOutcomes, setPdfOutcomes] = useState<PdfIntakeOutcome[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const loadSummary = useCallback(async () => {
@@ -126,49 +145,183 @@ export default function IntakePage({ projectId, protocol }: IntakePageProps) {
     setNotice("");
     setProcessing(true);
     const candidates: IntakeCandidate[] = [];
+    const unmatchedPdfs: PendingPdf[] = [];
+    const pdfResults: PdfIntakeOutcome[] = [];
     const failures: string[] = [];
 
-    for (const [index, file] of selected.entries()) {
-      setProcessingFiles(`Reading ${file.name} (${index + 1} of ${selected.length})…`);
-      try {
-        const extension = file.name.split(".").pop()?.toLowerCase();
-        if (extension === "pdf") {
-          let candidate = await extractPdfRecord(file);
-          try {
-            candidate = await enrichWithCrossref(candidate);
-          } catch (metadataError) {
-            failures.push(`${file.name}: PDF text extracted; Crossref metadata was unavailable (${messageOf(metadataError)}).`);
+    try {
+      const knownPapers = await db.papers.where("projectId").equals(projectId).toArray();
+      for (const [index, file] of selected.entries()) {
+        setProcessingFiles(`Reading ${file.name} (${index + 1} of ${selected.length})…`);
+        try {
+          if (await isPdfFile(file)) {
+            let candidate = await extractPdfRecord(file);
+            const match = findPdfMatch(candidate, knownPapers);
+            if (match) {
+              const outcome = await attachPdfToPaper(projectId, match.id, candidate);
+              pdfResults.push({
+                id: crypto.randomUUID(),
+                fileName: file.name,
+                message: outcome.status === "attached"
+                  ? `Attached to existing paper: ${outcome.paper.title}`
+                  : `PDF already attached: ${outcome.paper.title}`,
+                kind: outcome.status === "attached" ? "attached" : "already",
+              });
+              if (outcome.status === "attached") {
+                const paperIndex = knownPapers.findIndex((paper) => paper.id === outcome.paper.id);
+                if (paperIndex >= 0) knownPapers[paperIndex] = outcome.paper;
+              }
+              continue;
+            }
+
+            try {
+              candidate = await enrichWithCrossref(candidate);
+            } catch (metadataError) {
+              failures.push(`${file.name}: PDF text extracted; Crossref metadata was unavailable (${messageOf(metadataError)}).`);
+            }
+            unmatchedPdfs.push({
+              id: crypto.randomUUID(),
+              fileName: file.name,
+              candidate,
+              searchText: "",
+              selectedPaperId: "",
+            });
+            continue;
           }
-          candidates.push(candidate);
-        } else {
+
+          const extension = file.name.split(".").pop()?.toLowerCase();
           const contents = await file.text();
           if (extension === "bib" || extension === "bibtex") candidates.push(...parseBibTeX(contents));
           else if (extension === "ris") candidates.push(...parseRis(contents));
           else if (extension === "csv") candidates.push(...parseCsv(contents, file.name));
           else throw new Error(`Unsupported file type: ${file.name}. Use PDF, BibTeX, RIS, or CSV.`);
+        } catch (fileError) {
+          failures.push(`${file.name}: ${messageOf(fileError)}`);
         }
-      } catch (fileError) {
-        failures.push(`${file.name}: ${messageOf(fileError)}`);
       }
-    }
 
-    try {
       if (candidates.length) {
-        const outcome = await importCandidates(projectId, candidates);
-        setNotice(`${importMessage(outcome)}${failures.length ? ` ${failures.length} file or metadata issue(s) need attention.` : ""}`);
-        await loadSummary();
+        try {
+          const outcome = await importCandidates(projectId, candidates);
+          setNotice(importMessage(outcome));
+        } catch (importError) {
+          failures.push(`Bibliographic records: ${messageOf(importError)}`);
+        }
       }
+      setPendingPdfs((current) => [...current, ...unmatchedPdfs]);
+      setPdfOutcomes((current) => [...current, ...pdfResults]);
+      if (candidates.length || pdfResults.some((result) => result.kind === "attached")) {
+        try {
+          await loadSummary();
+        } catch (loadError) {
+          failures.push(`Library refresh: ${messageOf(loadError)}`);
+        }
+      }
+
+      const attachedCount = pdfResults.filter((result) => result.kind === "attached").length;
+      const alreadyCount = pdfResults.filter((result) => result.kind === "already").length;
+      const messages: string[] = [];
+      if (candidates.length) messages.push("Bibliographic records imported.");
+      if (attachedCount) messages.push(`${attachedCount} PDF(s) attached to existing papers.`);
+      if (alreadyCount) messages.push(`${alreadyCount} paper(s) already have a PDF attached.`);
+      if (unmatchedPdfs.length) messages.push(`${unmatchedPdfs.length} unmatched PDF(s) need Add as New or Link to Existing.`);
+      if (messages.length) setNotice(messages.join(" "));
       if (failures.length) setError(failures.join("\n"));
-      if (!candidates.length && failures.length === 0) {
+      if (!candidates.length && !pdfResults.length && !unmatchedPdfs.length && failures.length === 0) {
         setNotice("No records with titles were found in the selected files.");
       }
-    } catch (importError) {
-      setError(importError instanceof Error ? importError.message : "The batch could not be imported.");
+    } catch (batchError) {
+      setError(batchError instanceof Error ? batchError.message : "The batch could not be processed.");
     } finally {
       setProcessing(false);
       setProcessingFiles("");
       if (fileInput.current) fileInput.current.value = "";
     }
+  }
+
+  async function addPendingPdfAsNew(pending: PendingPdf) {
+    setProcessing(true);
+    setProcessingFiles(`Adding ${pending.fileName} as a new paper…`);
+    setError("");
+    setNotice("");
+    try {
+      const existing = await db.papers.where("projectId").equals(projectId).toArray();
+      const match = findPdfMatch(pending.candidate, existing);
+      if (match) {
+        const attachment = await attachPdfToPaper(projectId, match.id, pending.candidate);
+        finishPendingPdf(
+          pending,
+          attachment.status === "attached"
+            ? `Attached to existing paper: ${attachment.paper.title}`
+            : `PDF already attached: ${attachment.paper.title}`,
+          attachment.status === "attached" ? "attached" : "already",
+        );
+        await loadSummary();
+        return;
+      }
+
+      const result = await importCandidates(projectId, [pending.candidate]);
+      if (!result.uniqueAdded) {
+        await loadSummary();
+        setNotice(`A matching record already exists for ${pending.candidate.title}. Use Link to Existing Paper to attach the PDF.`);
+        return;
+      }
+      finishPendingPdf(pending, "Added as a new paper with PDF page text.", "added");
+      await loadSummary();
+      setNotice(`Added ${pending.candidate.title} as a new paper.`);
+    } catch (addError) {
+      setError(addError instanceof Error ? addError.message : `Could not add ${pending.fileName} as a new paper.`);
+    } finally {
+      setProcessing(false);
+      setProcessingFiles("");
+    }
+  }
+
+  async function linkPendingPdf(pending: PendingPdf) {
+    if (!pending.selectedPaperId) {
+      setError("Select an existing paper before linking this PDF.");
+      return;
+    }
+    setProcessing(true);
+    setProcessingFiles(`Linking ${pending.fileName}…`);
+    setError("");
+    setNotice("");
+    try {
+      const outcome = await attachPdfToPaper(projectId, pending.selectedPaperId, pending.candidate);
+      if (outcome.status === "already-attached") {
+        const result = {
+          id: crypto.randomUUID(),
+          fileName: pending.fileName,
+          message: `PDF already attached: ${outcome.paper.title}`,
+          kind: "already" as const,
+        };
+        setPdfOutcomes((current) => [...current, result]);
+        setNotice(result.message);
+        return;
+      }
+      finishPendingPdf(pending, `Attached to existing paper: ${outcome.paper.title}`, "attached");
+      await loadSummary();
+      setNotice(`Attached ${pending.fileName} to ${outcome.paper.title}.`);
+    } catch (linkError) {
+      setError(linkError instanceof Error ? linkError.message : `Could not link ${pending.fileName} to this paper.`);
+    } finally {
+      setProcessing(false);
+      setProcessingFiles("");
+    }
+  }
+
+  function finishPendingPdf(pending: PendingPdf, message: string, kind: PdfIntakeOutcome["kind"]) {
+    setPendingPdfs((current) => current.filter((item) => item.id !== pending.id));
+    setPdfOutcomes((current) => [...current, {
+      id: crypto.randomUUID(),
+      fileName: pending.fileName,
+      message,
+      kind,
+    }]);
+  }
+
+  function updatePendingPdf(id: string, patch: Partial<Pick<PendingPdf, "searchText" | "selectedPaperId">>) {
+    setPendingPdfs((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
   }
 
   async function snowball(paper: PaperRecord) {
@@ -196,6 +349,20 @@ export default function IntakePage({ projectId, protocol }: IntakePageProps) {
       setError(snowballError instanceof Error ? snowballError.message : "Citation search failed.");
     } finally {
       setSnowballing((current) => ({ ...current, [paper.id]: false }));
+    }
+  }
+
+  async function toggleRetraction(paper: PaperRecord) {
+    setError("");
+    setNotice("");
+    try {
+      await db.papers.update(paper.id, { isRetracted: !paper.isRetracted });
+      await loadSummary();
+      setNotice(paper.isRetracted
+        ? `Retraction flag cleared for ${paper.title}.`
+        : `${paper.title} was flagged as retracted.`);
+    } catch (flagError) {
+      setError(flagError instanceof Error ? flagError.message : "Could not update the retraction flag.");
     }
   }
 
@@ -326,6 +493,90 @@ export default function IntakePage({ projectId, protocol }: IntakePageProps) {
             Choose files
           </button>
         </div>
+        {pendingPdfs.length > 0 && (
+          <div className="mt-5 space-y-3">
+            <div>
+              <h3 className="text-xs font-bold text-slate-800">PDFs need a paper record</h3>
+              <p className="mt-1 text-[11px] text-slate-500">No DOI or title match was found. Add each PDF as a new paper or search and link it to an existing record.</p>
+            </div>
+            {pendingPdfs.map((pending) => {
+              const queryText = pending.searchText.trim().toLowerCase();
+              const matchingPapers = papers.filter((paper) => (
+                !queryText
+                || paper.title.toLowerCase().includes(queryText)
+                || paper.authors.some((author) => author.toLowerCase().includes(queryText))
+                || Boolean(paper.doi?.toLowerCase().includes(queryText))
+              ));
+              return (
+                <article className="rounded-xl border border-amber-200 bg-amber-50/50 p-4" key={pending.id}>
+                  <div className="text-xs font-semibold text-slate-800">{pending.fileName}</div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    {pending.candidate.title}{pending.candidate.doi ? ` · DOI ${pending.candidate.doi}` : ""}
+                  </div>
+                  <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                    <button
+                      className="rounded-lg bg-indigo-600 px-3 py-2.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                      disabled={processing}
+                      onClick={() => void addPendingPdfAsNew(pending)}
+                      type="button"
+                    >
+                      Add as New Paper
+                    </button>
+                    <div className="flex gap-2">
+                      <label className="min-w-0 flex-1">
+                        <span className="sr-only">Search papers to link {pending.fileName}</span>
+                        <input
+                          aria-label={`Search existing papers for ${pending.fileName}`}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                          onChange={(event) => updatePendingPdf(pending.id, { searchText: event.target.value, selectedPaperId: "" })}
+                          placeholder="Search existing papers…"
+                          type="search"
+                          value={pending.searchText}
+                        />
+                      </label>
+                      <label className="min-w-0 flex-1">
+                        <span className="sr-only">Existing paper to link {pending.fileName}</span>
+                        <select
+                          aria-label={`Existing paper to link ${pending.fileName}`}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs"
+                          onChange={(event) => updatePendingPdf(pending.id, { selectedPaperId: event.target.value })}
+                          value={pending.selectedPaperId}
+                        >
+                          <option value="">Choose paper…</option>
+                          {matchingPapers.map((paper) => (
+                            <option key={paper.id} value={paper.id}>
+                              {paper.title}{paper.pages?.length ? " · PDF already attached" : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <button
+                        className="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                        disabled={processing || !pending.selectedPaperId}
+                        onClick={() => void linkPendingPdf(pending)}
+                        type="button"
+                      >
+                        Link to Existing Paper
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+        {pdfOutcomes.length > 0 && (
+          <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4" role="status">
+            <h3 className="mb-2 text-xs font-bold text-slate-700">PDF intake results</h3>
+            <ul className="space-y-1.5">
+              {pdfOutcomes.map((outcome) => (
+                <li className={`text-[11px] ${outcome.kind === "already" ? "text-amber-800" : "text-emerald-800"}`} key={outcome.id}>
+                  <span className="font-semibold">{outcome.fileName}: </span>{outcome.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </section>
 
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.025)] sm:p-7">
@@ -333,7 +584,13 @@ export default function IntakePage({ projectId, protocol }: IntakePageProps) {
         {papers.length ? (
           <div className="mt-5 divide-y divide-slate-100">
             {papers.map((paper) => (
-              <LibraryPaper key={paper.id} paper={paper} snowballing={Boolean(snowballing[paper.id])} onSnowball={() => void snowball(paper)} />
+              <LibraryPaper
+                key={paper.id}
+                paper={paper}
+                snowballing={Boolean(snowballing[paper.id])}
+                onSnowball={() => void snowball(paper)}
+                onToggleRetraction={() => void toggleRetraction(paper)}
+              />
             ))}
           </div>
         ) : (
@@ -365,7 +622,10 @@ function SearchResults({
         <div className="max-h-[520px] space-y-2 overflow-y-auto pr-1">
           {results.map((candidate, index) => (
             <article className="rounded-xl border border-slate-200 p-3.5" key={`${candidate.sourceDb}-${candidate.doi ?? candidate.title}-${index}`}>
-              <div className="text-xs font-semibold leading-relaxed text-slate-800">{candidate.title}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="text-xs font-semibold leading-relaxed text-slate-800">{candidate.title}</div>
+                {candidate.isRetracted && <RetractionBadge />}
+              </div>
               <div className="mt-1 text-[10px] leading-relaxed text-slate-400">
                 {[candidate.authors.slice(0, 3).join(", "), candidate.year, candidate.doi].filter(Boolean).join(" · ") || "No author or publication metadata"}
               </div>
@@ -394,11 +654,24 @@ function SearchResults({
   );
 }
 
-function LibraryPaper({ paper, snowballing, onSnowball }: { paper: PaperRecord; snowballing: boolean; onSnowball: () => void }) {
+function LibraryPaper({
+  paper,
+  snowballing,
+  onSnowball,
+  onToggleRetraction,
+}: {
+  paper: PaperRecord;
+  snowballing: boolean;
+  onSnowball: () => void;
+  onToggleRetraction: () => void;
+}) {
   return (
     <article className="flex flex-col gap-3 py-4 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0">
-        <h3 className="text-xs font-semibold leading-relaxed text-slate-800">{paper.title}</h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-xs font-semibold leading-relaxed text-slate-800">{paper.title}</h3>
+          {paper.isRetracted && <RetractionBadge />}
+        </div>
         <p className="mt-1 text-[10px] leading-relaxed text-slate-400">
           {[paper.authors.slice(0, 4).join(", "), paper.year, paper.sourceDb, paper.doi, paper.pdfFilename].filter(Boolean).join(" · ")}
         </p>
@@ -406,6 +679,14 @@ function LibraryPaper({ paper, snowballing, onSnowball }: { paper: PaperRecord; 
           {paper.pages?.length ? <span className="rounded-full bg-slate-100 px-2 py-1 text-[9px] font-semibold text-slate-500">{paper.pages.length} PDF pages extracted</span> : null}
           {paper.openAccessPdfUrl && <a className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 hover:underline" href={paper.openAccessPdfUrl} rel="noreferrer" target="_blank">Open-access PDF <ArrowUpRight size={11} /></a>}
         </div>
+        <button
+          aria-pressed={Boolean(paper.isRetracted)}
+          className={`mt-2 rounded-md border px-2.5 py-1.5 text-[10px] font-semibold ${paper.isRetracted ? "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
+          onClick={onToggleRetraction}
+          type="button"
+        >
+          {paper.isRetracted ? "Clear retraction flag" : "Mark as retracted"}
+        </button>
       </div>
       <button className="inline-flex shrink-0 items-center justify-center gap-1.5 self-start rounded-lg border border-slate-200 px-3 py-2 text-[10px] font-semibold text-slate-600 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50" disabled={snowballing} onClick={onSnowball} type="button">
         {snowballing ? <LoaderCircle className="animate-spin" size={13} /> : <Sparkles size={13} />}

@@ -13,6 +13,7 @@ export interface IntakeCandidate {
   pages?: Array<{ page: number; text: string }>;
   openAlexId?: string | null;
   openAccessPdfUrl?: string | null;
+  isRetracted?: boolean;
 }
 
 export interface AcademicSearchResults {

@@ -6,6 +6,7 @@ export interface ProjectRecord {
   name: string;
   createdAt: string;
   updatedAt: string;
+  extractionDefaultsVersion?: number;
 }
 
 export interface ProtocolRecord extends ProtocolDraft {
@@ -31,6 +32,7 @@ export interface PaperRecord {
   pages?: Array<{ page: number; text: string }>;
   openAlexId?: string | null;
   openAccessPdfUrl?: string | null;
+  isRetracted?: boolean;
   importedAt: string;
 }
 
@@ -53,26 +55,70 @@ export interface ScreeningLogRecord {
   reason: string;
   reviewer: string;
   createdAt: string;
+  humanConfirmed?: boolean;
+  aiDecision?: "include" | "exclude" | "borderline";
+  aiConfidence?: number;
+  aiRationaleQuote?: string;
+  aiSuggestedExclusionReason?: string;
+  aiAgreement?: boolean | null;
+  humanOverride?: boolean;
+  exclusionReason?: string | null;
 }
 
 export interface ExtractionRecord {
   id: string;
   projectId: string;
   paperId: string;
+  columnKey?: string;
   claim: string;
   quote: string;
   pageNumber: number | null;
   verifiedAt: string | null;
+  humanVerifiedAt?: string | null;
+  verificationStatus?: "matched" | "unverified" | "manual";
   createdAt: string;
+}
+
+export interface ExtractionColumnRecord {
+  id: string;
+  projectId: string;
+  key: string;
+  label: string;
+  position: number;
+  updatedAt: string;
+}
+
+export interface QualityCriterion {
+  id: string;
+  question: string;
+}
+
+export interface QualityRubricRecord {
+  id: string;
+  projectId: string;
+  criteria: QualityCriterion[];
+  updatedAt: string;
+}
+
+export interface QualityScoreCriterion {
+  criterionId?: string;
+  question: string;
+  score: number | null;
+  note: string;
+  aiScore?: number | null;
+  aiJustification?: string;
 }
 
 export interface QualityScoreRecord {
   id: string;
   projectId: string;
   paperId: string;
-  criteria: Array<{ question: string; score: number | null; note: string }>;
+  criteria: QualityScoreCriterion[];
   totalScore: number | null;
   assessedAt: string;
+  aiSuggestedAt?: string | null;
+  humanConfirmedAt?: string | null;
+  rubricSignature?: string;
 }
 
 class OpenLitReviewDatabase extends Dexie {
@@ -82,6 +128,8 @@ class OpenLitReviewDatabase extends Dexie {
   intakeLogs!: EntityTable<IntakeLogRecord, "id">;
   screeningLogs!: EntityTable<ScreeningLogRecord, "id">;
   extractions!: EntityTable<ExtractionRecord, "id">;
+  extractionColumns!: EntityTable<ExtractionColumnRecord, "id">;
+  qualityRubrics!: EntityTable<QualityRubricRecord, "id">;
   qualityScores!: EntityTable<QualityScoreRecord, "id">;
 
   constructor() {
@@ -112,6 +160,17 @@ class OpenLitReviewDatabase extends Dexie {
           paper.pdfFilename ??= null;
         });
       });
+    this.version(3).stores({
+      projects: "&id, name, createdAt, updatedAt",
+      protocols: "&id, projectId, lockedAt, updatedAt",
+      papers: "&id, projectId, title, year, doi, sourceDb, importedAt",
+      intakeLogs: "&id, projectId, sourceDb, createdAt",
+      screeningLogs: "&id, projectId, paperId, stage, decision, createdAt",
+      extractions: "&id, projectId, paperId, columnKey, verificationStatus, verifiedAt, createdAt",
+      extractionColumns: "&id, projectId, key, position",
+      qualityRubrics: "&id, projectId, updatedAt",
+      qualityScores: "&id, projectId, paperId, assessedAt, humanConfirmedAt",
+    });
   }
 }
 
@@ -124,6 +183,8 @@ export const backupTables = [
   "intakeLogs",
   "screeningLogs",
   "extractions",
+  "extractionColumns",
+  "qualityRubrics",
   "qualityScores",
 ] as const;
 

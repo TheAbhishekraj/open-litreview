@@ -18,6 +18,39 @@ export interface ImportOptions {
   countAsIdentified?: boolean;
 }
 
+export interface PdfAttachmentOutcome {
+  status: "attached" | "already-attached";
+  paper: PaperRecord;
+}
+
+export async function attachPdfToPaper(
+  projectId: string,
+  paperId: string,
+  candidate: IntakeCandidate,
+): Promise<PdfAttachmentOutcome> {
+  if (!candidate.pages?.length) {
+    throw new Error("The selected PDF did not produce any page text to attach.");
+  }
+  return db.transaction("rw", [db.papers, db.projects], async () => {
+    const paper = await db.papers.get(paperId);
+    if (!paper || paper.projectId !== projectId) {
+      throw new Error("The selected existing paper is no longer in this review.");
+    }
+    if (paper.pages?.length) return { status: "already-attached", paper };
+
+    const updated: PaperRecord = {
+      ...paper,
+      pages: candidate.pages,
+      pdfFilename: candidate.pdfFilename ?? paper.pdfFilename,
+      ...(paper.doi ? {} : { doi: candidate.doi }),
+    };
+    const now = new Date().toISOString();
+    await db.papers.put(updated);
+    await db.projects.update(projectId, { updatedAt: now });
+    return { status: "attached", paper: updated };
+  });
+}
+
 export async function importCandidates(
   projectId: string,
   candidates: IntakeCandidate[],
@@ -44,7 +77,12 @@ export async function importCandidates(
           if (!title) {
             throw new Error(`A ${sourceDb} record is missing a title; the batch was not imported.`);
           }
-          if (findDuplicate(candidate, known)) {
+          const duplicate = findDuplicate(candidate, known);
+          if (duplicate) {
+            if (candidate.isRetracted === true && duplicate.isRetracted !== true) {
+              await db.papers.update(duplicate.id, { isRetracted: true });
+              duplicate.isRetracted = true;
+            }
             duplicatesRemoved += 1;
             sourceDuplicatesRemoved += 1;
             continue;
@@ -65,6 +103,7 @@ export async function importCandidates(
             ...(candidate.pages ? { pages: candidate.pages } : {}),
             ...(candidate.openAlexId ? { openAlexId: candidate.openAlexId } : {}),
             ...(candidate.openAccessPdfUrl ? { openAccessPdfUrl: candidate.openAccessPdfUrl } : {}),
+            ...(candidate.isRetracted === true ? { isRetracted: true } : {}),
             importedAt: now,
           };
           known.push(paper);

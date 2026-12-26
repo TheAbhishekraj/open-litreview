@@ -12,6 +12,7 @@ interface OpenAlexWork {
   best_oa_location?: { pdf_url?: string | null } | null;
   primary_location?: { pdf_url?: string | null } | null;
   locations?: Array<{ pdf_url?: string | null }>;
+  is_retracted?: boolean;
 }
 
 interface CrossrefWork {
@@ -23,6 +24,8 @@ interface CrossrefWork {
   "published-online"?: { "date-parts"?: number[][] };
   abstract?: string;
   link?: Array<{ URL?: string; "content-type"?: string }>;
+  "update-to"?: Array<{ type?: string }>;
+  relation?: Record<string, unknown>;
 }
 
 const OPENALEX_API = "https://api.openalex.org";
@@ -60,7 +63,7 @@ async function searchOpenAlex(query: string, startYear: number | null, endYear: 
   const url = new URL(`${OPENALEX_API}/works`);
   url.searchParams.set("search", query);
   url.searchParams.set("per-page", String(MAX_RESULTS));
-  url.searchParams.set("select", "id,doi,title,publication_year,abstract_inverted_index,authorships,best_oa_location,primary_location,locations");
+  url.searchParams.set("select", "id,doi,title,publication_year,abstract_inverted_index,authorships,best_oa_location,primary_location,locations,is_retracted");
   const filters = createOpenAlexYearFilters(startYear, endYear);
   if (filters.length) url.searchParams.set("filter", filters.join(","));
 
@@ -75,7 +78,7 @@ async function searchCrossref(query: string, startYear: number | null, endYear: 
   const url = new URL(`${CROSSREF_API}/works`);
   url.searchParams.set("query.bibliographic", query);
   url.searchParams.set("rows", String(MAX_RESULTS));
-  url.searchParams.set("select", "DOI,title,author,published,published-print,published-online,abstract,link");
+  url.searchParams.set("select", "DOI,title,author,published,published-print,published-online,abstract,link,update-to,relation");
   const filters: string[] = [];
   if (startYear !== null) filters.push(`from-pub-date:${startYear}`);
   if (endYear !== null) filters.push(`until-pub-date:${endYear}`);
@@ -138,6 +141,7 @@ export async function enrichWithCrossref(candidate: IntakeCandidate): Promise<In
     year: candidate.year ?? enriched.year,
     doi: candidate.doi ?? enriched.doi,
     abstract: candidate.abstract || enriched.abstract,
+    ...(candidate.isRetracted || enriched.isRetracted ? { isRetracted: true } : {}),
   };
 }
 
@@ -149,7 +153,7 @@ async function fetchOpenAlexWorksByFilter(filter: string): Promise<IntakeCandida
   const url = new URL(`${OPENALEX_API}/works`);
   url.searchParams.set("filter", filter);
   url.searchParams.set("per-page", String(MAX_RESULTS));
-  url.searchParams.set("select", "id,doi,title,publication_year,abstract_inverted_index,authorships,best_oa_location,primary_location,locations");
+  url.searchParams.set("select", "id,doi,title,publication_year,abstract_inverted_index,authorships,best_oa_location,primary_location,locations,is_retracted");
   const payload = await fetchJson(url);
   if (!isRecord(payload) || !Array.isArray(payload.results)) {
     throw new Error("OpenAlex returned an unexpected citation response.");
@@ -235,6 +239,7 @@ function fromOpenAlex(work: OpenAlexWork): IntakeCandidate {
     sourceDb: "OpenAlex",
     openAlexId: id,
     openAccessPdfUrl: pdfUrl,
+    ...(work.is_retracted === true ? { isRetracted: true } : {}),
   };
 }
 
@@ -256,7 +261,14 @@ function fromCrossref(work: CrossrefWork): IntakeCandidate {
     abstract,
     sourceDb: "Crossref",
     openAccessPdfUrl: pdfUrl,
+    ...(isCrossrefRetraction(work) ? { isRetracted: true } : {}),
   };
+}
+
+function isCrossrefRetraction(work: CrossrefWork): boolean {
+  if (work["update-to"]?.some((update) => /retraction/i.test(update.type ?? ""))) return true;
+  const retractedBy = work.relation?.["is-retracted-by"];
+  return Array.isArray(retractedBy) ? retractedBy.length > 0 : isRecord(retractedBy);
 }
 
 function reconstructAbstract(index: Record<string, number[]> | null | undefined): string {

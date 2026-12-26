@@ -6,12 +6,20 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url,
 ).toString();
 
+export async function isPdfFile(file: File): Promise<boolean> {
+  if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) return true;
+  const header = await file.slice(0, 1024).arrayBuffer();
+  return new TextDecoder().decode(header).includes("%PDF-");
+}
+
 export async function extractPdfRecord(file: File): Promise<IntakeCandidate> {
-  if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+  const data = await file.arrayBuffer();
+  const header = new TextDecoder().decode(data.slice(0, 1024));
+  if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf") && !header.includes("%PDF-")) {
     throw new Error(`${file.name} is not a PDF file.`);
   }
 
-  const task = pdfjs.getDocument({ data: await file.arrayBuffer() });
+  const task = pdfjs.getDocument({ data });
   try {
     const document = await task.promise;
     const pages: Array<{ page: number; text: string }> = [];
@@ -53,11 +61,15 @@ export async function extractPdfRecord(file: File): Promise<IntakeCandidate> {
 }
 
 function inferTitleFromFirstPage(text: string): string {
-  const lines = text
+  const textWithoutIdentifiers = text
+    .replace(/https?:\/\/(?:dx\.)?doi\.org\/\S+/gi, " ")
+    .replace(/\bdoi\s*:\s*10\.\d{4,9}\/[-._;()/:A-Z0-9]+/gi, " ")
+    .replace(/\b10\.\d{4,9}\/[-._;()/:A-Z0-9]+/gi, " ");
+  const lines = textWithoutIdentifiers
     .split(/(?<=[.!?])\s+|\s{2,}/)
     .map((line) => line.trim())
     .filter((line) => line.length >= 12 && line.length <= 300);
-  return lines.find((line) => !/\b(abstract|introduction|doi|keywords?)\b/i.test(line)) ?? "";
+  return lines.find((line) => !/^(abstract|introduction|keywords?)\b/i.test(line)) ?? "";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
