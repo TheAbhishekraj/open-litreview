@@ -1,0 +1,112 @@
+import Dexie, { type EntityTable } from "dexie";
+import type { ProtocolDraft } from "../types/protocol";
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProtocolRecord extends ProtocolDraft {
+  id: string;
+  projectId: string;
+  createdAt: string;
+  updatedAt: string;
+  lockedAt: string | null;
+}
+
+export interface PaperRecord {
+  id: string;
+  projectId: string;
+  title: string;
+  authors: string[];
+  year: number | null;
+  doi: string | null;
+  abstract: string;
+  source: string;
+  importedAt: string;
+}
+
+export interface ScreeningLogRecord {
+  id: string;
+  projectId: string;
+  paperId: string;
+  stage: "title-abstract" | "full-text";
+  decision: "include" | "exclude" | "maybe";
+  reason: string;
+  reviewer: string;
+  createdAt: string;
+}
+
+export interface ExtractionRecord {
+  id: string;
+  projectId: string;
+  paperId: string;
+  claim: string;
+  quote: string;
+  pageNumber: number | null;
+  verifiedAt: string | null;
+  createdAt: string;
+}
+
+export interface QualityScoreRecord {
+  id: string;
+  projectId: string;
+  paperId: string;
+  criteria: Array<{ question: string; score: number | null; note: string }>;
+  totalScore: number | null;
+  assessedAt: string;
+}
+
+class OpenLitReviewDatabase extends Dexie {
+  projects!: EntityTable<ProjectRecord, "id">;
+  protocols!: EntityTable<ProtocolRecord, "id">;
+  papers!: EntityTable<PaperRecord, "id">;
+  screeningLogs!: EntityTable<ScreeningLogRecord, "id">;
+  extractions!: EntityTable<ExtractionRecord, "id">;
+  qualityScores!: EntityTable<QualityScoreRecord, "id">;
+
+  constructor() {
+    super("open-litreview");
+    this.version(1).stores({
+      projects: "&id, name, createdAt, updatedAt",
+      protocols: "&id, projectId, lockedAt, updatedAt",
+      papers: "&id, projectId, title, year, doi",
+      screeningLogs: "&id, projectId, paperId, stage, decision, createdAt",
+      extractions: "&id, projectId, paperId, verifiedAt, createdAt",
+      qualityScores: "&id, projectId, paperId, assessedAt",
+    });
+  }
+}
+
+export const db = new OpenLitReviewDatabase();
+
+export const backupTables = [
+  "projects",
+  "protocols",
+  "papers",
+  "screeningLogs",
+  "extractions",
+  "qualityScores",
+] as const;
+
+export type BackupTable = (typeof backupTables)[number];
+export type BackupData = Record<BackupTable, unknown[]>;
+
+export async function ensureDefaultProject(): Promise<ProjectRecord> {
+  return db.transaction("rw", db.projects, async () => {
+    const existing = await db.projects.orderBy("createdAt").first();
+    if (existing) return existing;
+
+    const now = new Date().toISOString();
+    const project: ProjectRecord = {
+      id: crypto.randomUUID(),
+      name: "My first systematic review",
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.projects.add(project);
+    return project;
+  });
+}

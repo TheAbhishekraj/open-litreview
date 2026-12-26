@@ -1,0 +1,336 @@
+import { useRef, useState, type ChangeEvent, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  BookOpen,
+  Check,
+  ChevronDown,
+  ClipboardList,
+  FileCheck2,
+  FileSearch,
+  FlaskConical,
+  Layers3,
+  LockKeyhole,
+  Menu,
+  Settings2,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import { db, type BackupData, type BackupTable } from "../db/schema";
+import { getLlmSettings, saveLlmSettings, type LlmProvider, type LlmSettings } from "../lib/llm";
+
+const workflowSteps = [
+  { id: "protocol", label: "Protocol", detail: "PICOC & PRISMA-P", icon: FlaskConical },
+  { id: "search", label: "Search", detail: "Sources & strategy", icon: FileSearch },
+  { id: "screening", label: "Screening", detail: "Title & abstract", icon: ClipboardList },
+  { id: "full-text", label: "Full-text", detail: "Eligibility review", icon: FileCheck2 },
+  { id: "extraction", label: "Extraction", detail: "Evidence lock", icon: Layers3 },
+  { id: "quality", label: "Quality appraisal", detail: "Kitchenham checklist", icon: ShieldCheck },
+];
+
+const providerDefaults: Record<LlmProvider, Pick<LlmSettings, "model" | "baseUrl">> = {
+  gemini: { model: "gemini-2.5-flash", baseUrl: "" },
+  groq: { model: "llama-3.3-70b-versatile", baseUrl: "https://api.groq.com/openai/v1" },
+  ollama: { model: "llama3.2", baseUrl: "http://localhost:11434" },
+};
+
+interface LayoutProps {
+  activeStep: string;
+  projectName: string;
+  onNavigate: (step: string) => void;
+  children: ReactNode;
+}
+
+export default function Layout({ activeStep, projectName, onNavigate, children }: LayoutProps) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState(getLlmSettings);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [backupMessage, setBackupMessage] = useState("");
+  const [backupError, setBackupError] = useState("");
+  const importInput = useRef<HTMLInputElement>(null);
+
+  async function exportBackup() {
+    setBackupMessage("");
+    setBackupError("");
+    try {
+      const data: BackupData = {
+        projects: await db.projects.toArray(),
+        protocols: await db.protocols.toArray(),
+        papers: await db.papers.toArray(),
+        screeningLogs: await db.screeningLogs.toArray(),
+        extractions: await db.extractions.toArray(),
+        qualityScores: await db.qualityScores.toArray(),
+      };
+      const backup = {
+        format: "openlitreview-backup",
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        data,
+      };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `openlitreview-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      setBackupMessage("Backup exported.");
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : "Could not export the backup.");
+    }
+  }
+
+  async function importBackup(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setBackupMessage("");
+    setBackupError("");
+    try {
+      const parsed: unknown = JSON.parse(await file.text());
+      if (!isBackup(parsed)) throw new Error("This file is not a valid OpenLitReview backup.");
+      await db.transaction(
+        "rw",
+        [db.projects, db.protocols, db.papers, db.screeningLogs, db.extractions, db.qualityScores],
+        async () => {
+          for (const table of backupTables) {
+            await db.table(table).bulkPut(parsed.data[table]);
+          }
+        },
+      );
+      setBackupMessage("Backup imported. Existing records with matching IDs were updated.");
+      window.dispatchEvent(new CustomEvent("openlitreview:backup-imported"));
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : "Could not import this backup.");
+    } finally {
+      event.target.value = "";
+    }
+  }
+
+  function openSettings() {
+    setSettings(getLlmSettings());
+    setSettingsOpen(true);
+  }
+
+  function saveSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    try {
+      saveLlmSettings(settings);
+      setSettingsOpen(false);
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : "Could not save AI settings.");
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-[#f7f8fc] text-slate-800">
+      <aside className={`fixed inset-y-0 left-0 z-30 flex w-[264px] flex-col border-r border-slate-200/80 bg-white transition-transform md:translate-x-0 ${menuOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"}`}>
+        <div className="flex h-[76px] items-center gap-3 border-b border-slate-100 px-6">
+          <div className="grid h-10 w-10 place-items-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-200">
+            <BookOpen size={21} strokeWidth={2.2} />
+          </div>
+          <div>
+            <div className="text-[15px] font-bold tracking-tight text-slate-900">OpenLitReview</div>
+            <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Research workspace</div>
+          </div>
+          <button aria-label="Close menu" className="ml-auto rounded-lg p-1 text-slate-400 md:hidden" onClick={() => setMenuOpen(false)}>
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="px-5 pb-3 pt-6">
+          <div className="mb-3 px-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Review workflow</div>
+          <nav aria-label="Review workflow" className="space-y-1">
+            {workflowSteps.map((step, index) => {
+              const active = step.id === activeStep;
+              const Icon = step.icon;
+              return (
+                <button
+                  aria-current={active ? "step" : undefined}
+                  className={`group flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition ${active ? "bg-indigo-50 text-indigo-700" : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"}`}
+                  key={step.id}
+                  onClick={() => {
+                    onNavigate(step.id);
+                    setMenuOpen(false);
+                  }}
+                >
+                  <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${active ? "bg-white text-indigo-600 shadow-sm" : "bg-slate-100 text-slate-400 group-hover:text-slate-600"}`}>
+                    <Icon size={16} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-semibold">{step.label}</span>
+                    <span className={`mt-0.5 block text-[10px] ${active ? "text-indigo-500" : "text-slate-400"}`}>{step.detail}</span>
+                  </span>
+                  <span className={`text-[10px] font-semibold ${active ? "text-indigo-400" : "text-slate-300"}`}>0{index + 1}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="mt-auto p-5">
+          <div className="rounded-2xl border border-indigo-100 bg-gradient-to-br from-indigo-50 to-violet-50 p-4">
+            <div className="mb-2 flex items-center gap-2 text-indigo-700">
+              <LockKeyhole size={15} />
+              <span className="text-xs font-bold">Private by design</span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              Your review stays on this device. AI is optional and uses your own provider key.
+            </p>
+          </div>
+          <button className="mt-4 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-slate-500 hover:bg-slate-50 hover:text-slate-800" onClick={openSettings}>
+            <Settings2 size={17} />
+            <span className="flex-1 text-xs font-semibold">Settings</span>
+            <ChevronDown size={14} className="-rotate-90 text-slate-300" />
+          </button>
+        </div>
+      </aside>
+
+      {menuOpen && <button aria-label="Close menu overlay" className="fixed inset-0 z-20 bg-slate-900/20 md:hidden" onClick={() => setMenuOpen(false)} />}
+
+      <div className="min-h-screen md:pl-[264px]">
+        <header className="sticky top-0 z-10 flex h-[76px] items-center justify-between border-b border-slate-200/70 bg-white/90 px-4 backdrop-blur-xl sm:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <button aria-label="Open menu" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 md:hidden" onClick={() => setMenuOpen(true)}>
+              <Menu size={19} />
+            </button>
+            <div className="min-w-0">
+              <div className="text-[10px] font-medium uppercase tracking-[0.13em] text-slate-400">Active review</div>
+              <div className="truncate text-sm font-semibold text-slate-700">{projectName}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 shadow-sm transition hover:border-slate-300 hover:bg-slate-50" onClick={() => importInput.current?.click()}>
+              <ArrowUpFromLine size={14} />
+              <span className="hidden sm:inline">Import</span>
+            </button>
+            <button className="flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-[11px] font-semibold text-white shadow-sm transition hover:bg-slate-700" onClick={exportBackup}>
+              <ArrowDownToLine size={14} />
+              <span className="hidden sm:inline">Export backup</span>
+              <span className="sm:hidden">Export</span>
+            </button>
+            <input accept="application/json,.json" className="hidden" onChange={importBackup} ref={importInput} type="file" />
+          </div>
+        </header>
+
+        {(backupMessage || backupError) && (
+          <div className={`mx-4 mt-4 flex items-center justify-between rounded-lg px-4 py-2.5 text-xs sm:mx-8 ${backupError ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`} role={backupError ? "alert" : "status"}>
+            {backupError || backupMessage}
+            <button aria-label="Dismiss message" className="ml-3 opacity-60 hover:opacity-100" onClick={() => { setBackupError(""); setBackupMessage(""); }}>
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        <main className="mx-auto w-full max-w-[1200px] px-4 pb-16 pt-7 sm:px-8 sm:pt-9">{children}</main>
+      </div>
+
+      {settingsOpen && (
+        <SettingsModal
+          onClose={() => setSettingsOpen(false)}
+          onSave={saveSettings}
+          settings={settings}
+          setSettings={setSettings}
+        />
+      )}
+    </div>
+  );
+}
+
+function SettingsModal({
+  onClose,
+  onSave,
+  settings,
+  setSettings,
+}: {
+  onClose: () => void;
+  onSave: (event: FormEvent<HTMLFormElement>) => void;
+  settings: LlmSettings;
+  setSettings: Dispatch<SetStateAction<LlmSettings>>;
+}) {
+  const isOllama = settings.provider === "ollama";
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4 backdrop-blur-[2px]" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section aria-labelledby="settings-title" aria-modal="true" className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl shadow-slate-900/20 sm:p-7" role="dialog">
+        <div className="mb-6 flex items-start justify-between">
+          <div>
+            <div className="mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-indigo-600">Bring your own key</div>
+            <h2 className="text-xl font-bold tracking-tight text-slate-900" id="settings-title">AI assistant settings</h2>
+            <p className="mt-1 text-xs text-slate-500">Keys are stored in this browser only, never in your review database or backup.</p>
+          </div>
+          <button aria-label="Close settings" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100" onClick={onClose}><X size={18} /></button>
+        </div>
+        <form className="space-y-4" onSubmit={onSave}>
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-semibold text-slate-700">Provider</span>
+            <select
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm"
+              onChange={(event) => {
+                const provider = event.target.value as LlmProvider;
+                setSettings((current) => ({ ...current, provider, ...providerDefaults[provider] }));
+              }}
+              value={settings.provider}
+            >
+              <option value="gemini">Google Gemini (free tier)</option>
+              <option value="groq">Groq / OpenAI-compatible</option>
+              <option value="ollama">Ollama (local)</option>
+            </select>
+          </label>
+          {!isOllama && (
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">API key</span>
+              <input
+                autoComplete="off"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"
+                onChange={(event) => setSettings((current) => ({ ...current, apiKey: event.target.value }))}
+                placeholder="Paste your provider key"
+                type="password"
+                value={settings.apiKey}
+              />
+            </label>
+          )}
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-semibold text-slate-700">Model</span>
+            <input className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm" onChange={(event) => setSettings((current) => ({ ...current, model: event.target.value }))} required value={settings.model} />
+          </label>
+          {settings.provider !== "gemini" && (
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">API base URL</span>
+              <input className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm" onChange={(event) => setSettings((current) => ({ ...current, baseUrl: event.target.value }))} required value={settings.baseUrl} />
+              {isOllama && <span className="mt-1.5 block text-[11px] text-slate-400">Ollama must allow browser requests from this app’s origin.</span>}
+            </label>
+          )}
+          <div className="flex justify-end gap-2 pt-3">
+            <button className="rounded-lg px-4 py-2.5 text-xs font-semibold text-slate-500 hover:bg-slate-100" onClick={onClose} type="button">Cancel</button>
+            <button className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-700" type="submit">
+              <Check size={14} /> Save settings
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+const backupTables: readonly BackupTable[] = [
+  "projects",
+  "protocols",
+  "papers",
+  "screeningLogs",
+  "extractions",
+  "qualityScores",
+];
+
+function isBackup(value: unknown): value is { data: BackupData } {
+  if (!isRecord(value) || value.format !== "openlitreview-backup" || value.version !== 1) {
+    return false;
+  }
+  const data = value.data;
+  if (!isRecord(data)) return false;
+  return backupTables.every((table) => {
+    const rows: unknown = data[table];
+    return Array.isArray(rows) && rows.every((row) => isRecord(row) && typeof row.id === "string");
+  });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
