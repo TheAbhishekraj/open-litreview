@@ -16,6 +16,7 @@ import {
 import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/Layout";
 import { db, ensureDefaultProject, type ProjectRecord, type ProtocolRecord } from "./db/schema";
+import { logActivity } from "./lib/activityLog";
 import { loadDemoProject, loadShowcaseReference } from "./lib/demoProject";
 import { refineProtocol } from "./lib/llm";
 import { emptyProtocolDraft, type ProtocolDraft } from "./types/protocol";
@@ -166,6 +167,8 @@ export default function App() {
       setLockedAt(record.lockedAt);
       setActiveProtocol(record);
       setNotice(lock ? "Protocol locked and saved to this device." : "Draft saved to this device.");
+      if (lock) logActivity("success", "Protocol locked and saved locally.");
+      window.dispatchEvent(new CustomEvent("openlitreview:progress-changed"));
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Could not save the protocol to IndexedDB.");
     } finally {

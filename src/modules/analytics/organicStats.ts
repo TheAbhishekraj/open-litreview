@@ -393,7 +393,17 @@ export function computeOrganicStats(
     .map(([gap, data]) => ({ gap, count: data.count, citations: [...data.citations].sort() }))
     .sort((a, b) => b.count - a.count || a.gap.localeCompare(b.gap));
 
-  const numericColumns = snapshot.extractionColumns.map((column) => {
+  const proseColumnPattern = /problem[-_\s]?statement|limitation|research[-_\s]?gap|methodology|baseline|historical|era|paradigm/i;
+  const quantitativeColumnPattern = /metric|result|score|sample|size|count|rate|accuracy|bleu|f1|perplexity|year|span|period|numeric|percent|latency|cost|param/i;
+  const numericColumns = snapshot.extractionColumns
+    .filter((column) => {
+      const signature = `${column.key} ${column.label}`;
+      if (proseColumnPattern.test(signature) && !quantitativeColumnPattern.test(signature)) {
+        return false;
+      }
+      return quantitativeColumnPattern.test(signature) || /^custom-/i.test(column.key);
+    })
+    .map((column) => {
     const values = snapshot.verifiedExtractions
       .filter((record) => record.columnKey === column.key)
       .flatMap((record) => numbersFromClaim(record.claim))

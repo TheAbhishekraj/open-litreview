@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, Check, LoaderCircle, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import type { ExtractionColumnRecord, ExtractionRecord, PaperRecord } from "../../db/schema";
+import PaginationBar from "../../components/PaginationBar";
 import RetractionBadge from "../../components/RetractionBadge";
 import { extractPaperEvidence } from "../../lib/llm";
 import { findEvidenceQuoteSpan, isEvidenceSynthesisEligible, verifyEvidenceQuote } from "./evidence";
@@ -30,6 +31,10 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [paperQuery, setPaperQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "needs-check" | "verified">("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   const reload = useCallback(async () => {
     const next = await loadExtractionWorkspace(projectId);
@@ -166,6 +171,7 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
       setNotice(updated.verificationStatus === "matched"
         ? "Saved: quotation matches the selected PDF page."
         : "Saved, but the quotation does not match that PDF page. Human verification is required.");
+      window.dispatchEvent(new CustomEvent("openlitreview:progress-changed"));
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Could not save this evidence cell.");
     } finally {
@@ -182,6 +188,7 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
         ? { ...current, extractions: current.extractions.map((item) => item.id === verified.id ? verified : item) }
         : current);
       setNotice(`You confirmed the quotation against page ${record.pageNumber} of ${paper.title}.`);
+      window.dispatchEvent(new CustomEvent("openlitreview:progress-changed"));
     } catch (verifyError) {
       setError(verifyError instanceof Error ? verifyError.message : "Could not record manual verification.");
     }
@@ -279,9 +286,79 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
           <h2 className="mt-3 text-lg font-bold text-slate-800">No Stage B included papers yet</h2>
           <p className="mt-1 text-sm text-slate-500">Only papers with explicit human Include decisions in both screening stages appear here.</p>
         </div>
-      ) : (
+      ) : (() => {
+        const totalCells = workspace.papers.length * workspace.columns.length;
+        const verifiedCells = workspace.papers.reduce((sum, paper) => {
+          return sum + workspace.columns.filter((col) => {
+            const rec = getRecord(paper, col);
+            return Boolean(rec && (isEvidenceSynthesisEligible(rec, paper.pages ?? []) || (rec.verificationStatus === "matched" && rec.humanVerifiedAt)));
+          }).length;
+        }, 0);
+        const q = paperQuery.trim().toLowerCase();
+        const filteredPapers = workspace.papers.filter((paper) => {
+          if (q) {
+            const matches = paper.title.toLowerCase().includes(q)
+              || (paper.authors ?? []).some((a) => a.toLowerCase().includes(q))
+              || Boolean(paper.doi?.toLowerCase().includes(q))
+              || String(paper.year ?? "").includes(q);
+            if (!matches) return false;
+          }
+          if (statusFilter === "all") return true;
+          const allOk = workspace.columns.every((col) => {
+            const rec = getRecord(paper, col);
+            return Boolean(rec && (isEvidenceSynthesisEligible(rec, paper.pages ?? []) || (rec.verificationStatus === "matched" && rec.humanVerifiedAt)));
+          });
+          return statusFilter === "verified" ? allOk : !allOk;
+        });
+        const totalPages = Math.max(1, Math.ceil(filteredPapers.length / pageSize));
+        const safePage = Math.min(page, totalPages);
+        const visiblePapers = filteredPapers.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+        return (
         <div className="space-y-4">
-          {workspace.papers.map((paper) => (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <input
+              aria-label="Search included papers for extraction"
+              className="min-w-[220px] flex-1 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-700 placeholder:text-slate-400 focus:bg-white"
+              onChange={(event) => { setPaperQuery(event.target.value); setPage(1); }}
+              placeholder="Search papers by title, author, year, or DOI…"
+              type="search"
+              value={paperQuery}
+            />
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+              {([
+                ["all", "All"],
+                ["needs-check", "Needs Verification / Missing"],
+                ["verified", "Verified"],
+              ] as const).map(([key, label]) => (
+                <button
+                  className={`rounded-full border px-3 py-1.5 text-[11px] transition ${
+                    statusFilter === key
+                      ? "border-indigo-600 bg-indigo-600 text-white"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                  key={key}
+                  onClick={() => { setStatusFilter(key); setPage(1); }}
+                  type="button"
+                >
+                  {label}
+                </button>
+              ))}
+              <span className="tabular-nums ml-1 rounded-full bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700">
+                {verifiedCells.toLocaleString()} / {totalCells.toLocaleString()} cells verified
+              </span>
+            </div>
+          </div>
+
+          <PaginationBar
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+            page={safePage}
+            pageSize={pageSize}
+            totalItems={filteredPapers.length}
+          />
+
+          {visiblePapers.map((paper) => (
             <article className="rounded-2xl border border-slate-200 bg-white p-5" key={paper.id}>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
@@ -295,6 +372,7 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
                   className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                   disabled={Boolean(busy[paper.id]) || !paper.pages?.length}
                   onClick={() => void runExtraction(paper)}
+                  title={!paper.pages?.length ? "Attach a PDF in Step 04 to verify quotes against full text" : "Extract evidence and verify verbatim quotes"}
                   type="button"
                 >
                   {busy[paper.id] ? <LoaderCircle className="animate-spin" size={14} /> : <Sparkles size={14} />}
@@ -399,8 +477,18 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
               )}
             </article>
           ))}
+          {filteredPapers.length > pageSize && (
+            <PaginationBar
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              page={safePage}
+              pageSize={pageSize}
+              totalItems={filteredPapers.length}
+            />
+          )}
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

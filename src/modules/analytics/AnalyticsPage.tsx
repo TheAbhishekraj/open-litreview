@@ -180,13 +180,19 @@ export default function AnalyticsPage({ projectId, protocol }: AnalyticsPageProp
         </AnalyticsChart>
 
         <AnalyticsChart id="top-venues" title="Top venues / sources">
-          <ResponsiveContainer width="100%" height={300}>
-            <BarChart data={snapshot.stats.topVenues} layout="vertical" margin={{ top: 8, right: 22, bottom: 8, left: 24 }}>
+          <ResponsiveContainer width="100%" height={Math.max(300, snapshot.stats.topVenues.length * 32)}>
+            <BarChart data={snapshot.stats.topVenues} layout="vertical" margin={{ top: 8, right: 24, bottom: 8, left: 16 }}>
               <CartesianGrid strokeDasharray="3 3" />
               <XAxis type="number" allowDecimals={false} />
-              <YAxis type="category" dataKey="venue" width={130} />
+              <YAxis
+                type="category"
+                dataKey="venue"
+                width={200}
+                tick={{ fontSize: 11 }}
+                tickFormatter={(value: string) => truncate(value, 38)}
+              />
               <Tooltip />
-              <Bar dataKey="count" name="Included papers" fill="#0f766e" />
+              <Bar dataKey="count" name="Included papers" fill="#0f766e" radius={[0, 4, 4, 0]} />
             </BarChart>
           </ResponsiveContainer>
           {!snapshot.stats.topVenues.length && <EmptyChart>No included-paper venue/source values are recorded.</EmptyChart>}

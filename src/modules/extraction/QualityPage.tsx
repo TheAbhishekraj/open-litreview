@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, Check, LoaderCircle, Plus, Save, Sparkles, Trash2 } from "lucide-react";
+import PaginationBar from "../../components/PaginationBar";
 import type { PaperRecord, QualityCriterion, QualityScoreCriterion } from "../../db/schema";
 import { preScoreQuality } from "../../lib/llm";
 import {
@@ -21,9 +22,9 @@ interface CriterionDraft {
 }
 
 const qualityOptions = [
-  { value: "1", label: "Yes · 1" },
-  { value: "0.5", label: "Partial · 0.5" },
-  { value: "0", label: "No · 0" },
+  { value: "0", label: "0 · No" },
+  { value: "0.5", label: "0.5 · Partial" },
+  { value: "1", label: "1 · Yes" },
 ];
 
 export default function QualityPage({ projectId }: QualityPageProps) {
@@ -33,6 +34,9 @@ export default function QualityPage({ projectId }: QualityPageProps) {
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [paperQuery, setPaperQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   const reload = useCallback(async () => {
     const next = await loadExtractionWorkspace(projectId);
@@ -178,6 +182,7 @@ export default function QualityPage({ projectId }: QualityPageProps) {
         return next;
       });
       setNotice(`Human quality assessment confirmed for ${paper.title}.`);
+      window.dispatchEvent(new CustomEvent("openlitreview:progress-changed"));
     } catch (confirmError) {
       setError(confirmError instanceof Error ? confirmError.message : "Could not confirm this quality assessment.");
     } finally {
@@ -256,9 +261,45 @@ export default function QualityPage({ projectId }: QualityPageProps) {
           <h2 className="mt-3 text-lg font-bold text-slate-800">No eligible studies yet</h2>
           <p className="mt-1 text-sm text-slate-500">Quality appraisal is available after human Include decisions at both screening stages.</p>
         </div>
-      ) : (
+      ) : (() => {
+        const confirmedCount = workspace.papers.filter((p) => Boolean(getScore(p)?.humanConfirmedAt)).length;
+        const q = paperQuery.trim().toLowerCase();
+        const filteredPapers = q
+          ? workspace.papers.filter((paper) => (
+              paper.title.toLowerCase().includes(q)
+              || (paper.authors ?? []).some((a) => a.toLowerCase().includes(q))
+              || String(paper.year ?? "").includes(q)
+            ))
+          : workspace.papers;
+        const totalPages = Math.max(1, Math.ceil(filteredPapers.length / pageSize));
+        const safePage = Math.min(page, totalPages);
+        const visiblePapers = filteredPapers.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+        return (
         <div className="space-y-4">
-          {workspace.papers.map((paper) => {
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <input
+              aria-label="Search papers for quality appraisal"
+              className="min-w-[220px] flex-1 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-700 placeholder:text-slate-400 focus:bg-white"
+              onChange={(event) => { setPaperQuery(event.target.value); setPage(1); }}
+              placeholder="Search studies by title, author, or year…"
+              type="search"
+              value={paperQuery}
+            />
+            <span className="tabular-nums rounded-full bg-indigo-50 px-3 py-1.5 text-[11px] font-bold text-indigo-700">
+              {confirmedCount} / {workspace.papers.length} confirmed
+            </span>
+          </div>
+
+          <PaginationBar
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+            page={safePage}
+            pageSize={pageSize}
+            totalItems={filteredPapers.length}
+          />
+
+          {visiblePapers.map((paper) => {
             const score = getScore(paper);
             const currentRubricSignature = qualityRubricSignature(workspace.rubric.criteria);
             const sameRubric = score?.rubricSignature === currentRubricSignature;
@@ -270,15 +311,18 @@ export default function QualityPage({ projectId }: QualityPageProps) {
                 || draft.note !== (saved?.note ?? "");
             });
             const confirmed = Boolean(score?.humanConfirmedAt && sameRubric && !draftChanged);
+            const scoredValues = workspace.rubric.criteria.map((criterion) => getDraft(paper, criterion).score);
+            const allScored = scoredValues.every((value) => value === "0" || value === "0.5" || value === "1");
+            const runningTotal = scoredValues.reduce((sum, value) => sum + (value === "" ? 0 : Number(value)), 0);
             return (
               <article className="rounded-2xl border border-slate-200 bg-white p-5" key={paper.id}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h2 className="text-base font-bold text-slate-900">{paper.title}</h2>
                     <p className="mt-1 text-xs text-slate-500">{(paper.authors ?? []).join(", ") || "Author not recorded"}{paper.year ? ` · ${paper.year}` : ""}</p>
-                    {sameRubric && score?.totalScore !== null && score?.totalScore !== undefined && (
-                      <p className="mt-1 text-[11px] font-semibold text-indigo-700">Human score: {score.totalScore} / {workspace.rubric.criteria.length}</p>
-                    )}
+                    <p className="tabular-nums mt-1 text-[11px] font-semibold text-indigo-700">
+                      Running score: {runningTotal.toFixed(1)} / {workspace.rubric.criteria.length.toFixed(1)}
+                    </p>
                   </div>
                   <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${confirmed ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"}`}>
                     {confirmed ? "HUMAN CONFIRMED" : "HUMAN CONFIRMATION REQUIRED"}
@@ -288,7 +332,13 @@ export default function QualityPage({ projectId }: QualityPageProps) {
                   <button className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-700 disabled:opacity-50" disabled={Boolean(busy[paper.id])} onClick={() => void runAiScoring(paper)} type="button">
                     {busy[paper.id] ? <LoaderCircle className="animate-spin" size={14} /> : <Sparkles size={14} />} AI pre-score
                   </button>
-                  <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 disabled:opacity-40" disabled={!score || !(score.criteria ?? []).length || (score.criteria ?? []).some((item) => item.aiScore === null || item.aiScore === undefined)} onClick={() => applyAiDraft(paper)} type="button">
+                  <button
+                    className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 disabled:opacity-40"
+                    disabled={!score || !(score.criteria ?? []).length || (score.criteria ?? []).some((item) => item.aiScore === null || item.aiScore === undefined)}
+                    onClick={() => applyAiDraft(paper)}
+                    title={!score || !(score.criteria ?? []).length ? "Run AI pre-score first to generate draft scores" : "Copy AI suggested scores into the editable pills"}
+                    type="button"
+                  >
                     Use AI scores as editable draft
                   </button>
                 </div>
@@ -297,7 +347,7 @@ export default function QualityPage({ projectId }: QualityPageProps) {
                     const suggestion = getCriterionScore(paper, criterion);
                     const draft = getDraft(paper, criterion);
                     return (
-                      <section className="grid gap-3 p-4 md:grid-cols-[1fr_180px]" key={criterion.id}>
+                      <section className="grid gap-3 p-4 md:grid-cols-[1fr_240px]" key={criterion.id}>
                         <div>
                           <h3 className="text-xs font-semibold leading-relaxed text-slate-800">{criterion.question}</h3>
                           <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
@@ -316,32 +366,65 @@ export default function QualityPage({ projectId }: QualityPageProps) {
                             />
                           </label>
                         </div>
-                        <label>
-                          <span className="mb-1 block text-[10px] font-semibold text-slate-500">Human score · required</span>
-                          <select
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-                            onChange={(event) => updateScoreDraft(paper, criterion, { score: event.target.value })}
-                            value={draft.score}
-                          >
-                            <option value="">Choose score…</option>
-                            {qualityOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                          </select>
-                        </label>
+                        <div>
+                          <span className="mb-1.5 block text-[10px] font-semibold text-slate-500">Human score · required</span>
+                          <div className="flex flex-wrap gap-1.5" role="group" aria-label={criterion.question}>
+                            {qualityOptions.map((option) => {
+                              const selected = draft.score === option.value;
+                              const activeStyle = option.value === "1"
+                                ? "border-emerald-600 bg-emerald-600 text-white"
+                                : option.value === "0.5"
+                                  ? "border-amber-500 bg-amber-500 text-white"
+                                  : "border-rose-600 bg-rose-600 text-white";
+                              return (
+                                <button
+                                  aria-pressed={selected}
+                                  className={`rounded-full border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                                    selected ? activeStyle : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                                  }`}
+                                  key={option.value}
+                                  onClick={() => updateScoreDraft(paper, criterion, { score: option.value })}
+                                  type="button"
+                                >
+                                  {option.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
                       </section>
                     );
                   })}
                 </div>
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-[11px] text-slate-500">AI output is not a final score. Confirming records your human assessment for this paper.</p>
-                  <button className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50" disabled={Boolean(busy[`confirm:${paper.id}`])} onClick={() => void confirmAssessment(paper)} type="button">
+                  <p className="text-[11px] text-slate-500">
+                    {allScored ? "Ready to save. Confirming records your human assessment for this paper." : `Select a score for all ${workspace.rubric.criteria.length} criteria to enable confirmation.`}
+                  </p>
+                  <button
+                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={Boolean(busy[`confirm:${paper.id}`]) || !allScored}
+                    onClick={() => void confirmAssessment(paper)}
+                    title={!allScored ? `Select a score for all ${workspace.rubric.criteria.length} criteria first` : "Confirm and save human quality assessment"}
+                    type="button"
+                  >
                     {busy[`confirm:${paper.id}`] ? <LoaderCircle className="animate-spin" size={14} /> : <Check size={14} />} Confirm human assessment
                   </button>
                 </div>
               </article>
             );
           })}
+          {filteredPapers.length > pageSize && (
+            <PaginationBar
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              page={safePage}
+              pageSize={pageSize}
+              totalItems={filteredPapers.length}
+            />
+          )}
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

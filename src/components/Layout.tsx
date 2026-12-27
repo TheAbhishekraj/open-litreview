@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import {
+  Activity,
   ArrowDownToLine,
   ArrowUpFromLine,
   BarChart3,
@@ -16,6 +17,7 @@ import {
   FlaskConical,
   FolderOpen,
   HelpCircle,
+  Info,
   Layers3,
   LockKeyhole,
   LoaderCircle,
@@ -30,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import { db, type BackupData, type BackupTable, type PaperRecord } from "../db/schema";
+import { logActivity } from "../lib/activityLog";
 import { exportShowcaseBundle } from "../lib/demoProject";
 import {
   connectGoogleDrive,
@@ -46,7 +49,9 @@ import {
   type GoogleDriveSettings,
 } from "../lib/googleDriveSync";
 import { getLlmSettings, saveLlmSettings, type LlmProvider, type LlmSettings } from "../lib/llm";
-import StepGuideBanner from "./StepGuideBanner";
+import { latestHumanDecisions } from "../modules/screening/screeningStorage";
+import ActivityLogDrawer from "./ActivityLogDrawer";
+import StepGuideBanner, { StepFooterNav } from "./StepGuideBanner";
 import UserGuideModal from "./UserGuideModal";
 
 const workflowSteps = [
@@ -100,6 +105,30 @@ const CITATION_BIBTEX = `@software{raj2026openlitreview,
 
 const CITATION_APA = "Raj, A. (2026). OpenLitReview (Version 1.0.0) [Computer software]. https://github.com/TheAbhishekraj/open-litreview";
 
+interface SidebarProgress {
+  papers: number;
+  stageADone: number;
+  stageAIncluded: number;
+  stageBDone: number;
+  included: number;
+  extractionVerified: number;
+  extractionTotal: number;
+  qualityConfirmed: number;
+  percent: number;
+}
+
+const emptyProgress: SidebarProgress = {
+  papers: 0,
+  stageADone: 0,
+  stageAIncluded: 0,
+  stageBDone: 0,
+  included: 0,
+  extractionVerified: 0,
+  extractionTotal: 0,
+  qualityConfirmed: 0,
+  percent: 0,
+};
+
 export default function Layout({
   activeStep,
   projectId,
@@ -119,6 +148,9 @@ export default function Layout({
   children,
 }: LayoutProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState("");
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [progress, setProgress] = useState<SidebarProgress>(emptyProgress);
   const [internalGuideOpen, setInternalGuideOpen] = useState(false);
   const [citeOpen, setCiteOpen] = useState(false);
   const [dataMenuOpen, setDataMenuOpen] = useState(false);
@@ -147,6 +179,112 @@ export default function Layout({
     const syncStatus = () => setDriveStatus(getDriveStatus());
     return subscribeDriveStatus(syncStatus);
   }, []);
+
+  useEffect(() => {
+    const handleOpenSettings = (event: Event) => {
+      const detail = (event as CustomEvent<{ notice?: string }>).detail;
+      setSettings(getLlmSettings());
+      setDriveSettings(getGoogleDriveSettings());
+      setDriveStatus(getDriveStatus());
+      setSettingsNotice(detail?.notice ?? "");
+      setSettingsOpen(true);
+    };
+    window.addEventListener("openlitreview:open-settings", handleOpenSettings);
+    return () => window.removeEventListener("openlitreview:open-settings", handleOpenSettings);
+  }, []);
+
+  useEffect(() => {
+    if (!projectId) {
+      setProgress(emptyProgress);
+      return;
+    }
+    let active = true;
+    const refreshProgress = async () => {
+      try {
+        const [papers, logs, columns, extractions, scores] = await Promise.all([
+          db.papers.where("projectId").equals(projectId).toArray(),
+          db.screeningLogs.where("projectId").equals(projectId).toArray(),
+          db.extractionColumns.where("projectId").equals(projectId).toArray(),
+          db.extractions.where("projectId").equals(projectId).toArray(),
+          db.qualityScores.where("projectId").equals(projectId).toArray(),
+        ]);
+        if (!active) return;
+        const decisions = latestHumanDecisions(logs);
+        const stageADone = papers.filter((p) => {
+          const d = decisions.get(`${p.id}|title-abstract`)?.decision;
+          return d === "include" || d === "exclude";
+        }).length;
+        const stageAIncluded = papers.filter(
+          (p) => decisions.get(`${p.id}|title-abstract`)?.decision === "include",
+        ).length;
+        const stageBDone = papers.filter((p) => {
+          if (decisions.get(`${p.id}|title-abstract`)?.decision !== "include") return false;
+          const d = decisions.get(`${p.id}|full-text`)?.decision;
+          return d === "include" || d === "exclude";
+        }).length;
+        const includedIds = new Set(
+          papers
+            .filter(
+              (p) =>
+                decisions.get(`${p.id}|title-abstract`)?.decision === "include"
+                && decisions.get(`${p.id}|full-text`)?.decision === "include",
+            )
+            .map((p) => p.id),
+        );
+        const columnKeys = new Set(columns.map((c) => c.key));
+        const verifiedCells = new Set(
+          extractions
+            .filter(
+              (e) =>
+                includedIds.has(e.paperId)
+                && e.columnKey
+                && columnKeys.has(e.columnKey)
+                && Boolean(e.humanVerifiedAt || e.verificationStatus === "matched"),
+            )
+            .map((e) => `${e.paperId}|${e.columnKey}`),
+        ).size;
+        const extractionTotal = includedIds.size * columns.length;
+        const qualityConfirmed = new Set(
+          scores
+            .filter((s) => includedIds.has(s.paperId) && Boolean(s.humanConfirmedAt))
+            .map((s) => s.paperId),
+        ).size;
+
+        const parts = [
+          isProtocolLocked ? 1 : 0,
+          papers.length > 0 ? 1 : 0,
+          papers.length > 0 ? stageADone / papers.length : 0,
+          stageAIncluded > 0 ? stageBDone / stageAIncluded : 0,
+          extractionTotal > 0 ? Math.min(1, verifiedCells / extractionTotal) : 0,
+          includedIds.size > 0 ? Math.min(1, qualityConfirmed / includedIds.size) : 0,
+        ];
+        const percent = Math.round((parts.reduce((sum, v) => sum + v, 0) / parts.length) * 100);
+
+        setProgress({
+          papers: papers.length,
+          stageADone,
+          stageAIncluded,
+          stageBDone,
+          included: includedIds.size,
+          extractionVerified: verifiedCells,
+          extractionTotal,
+          qualityConfirmed,
+          percent,
+        });
+      } catch {
+        // Leave previous progress snapshot intact.
+      }
+    };
+    void refreshProgress();
+    const onRefresh = () => { void refreshProgress(); };
+    window.addEventListener("openlitreview:backup-imported", onRefresh);
+    window.addEventListener("openlitreview:progress-changed", onRefresh);
+    return () => {
+      active = false;
+      window.removeEventListener("openlitreview:backup-imported", onRefresh);
+      window.removeEventListener("openlitreview:progress-changed", onRefresh);
+    };
+  }, [projectId, activeStep, isProtocolLocked]);
 
   useEffect(() => {
     if (!cloudOpen && !dataMenuOpen) return;
@@ -191,8 +329,11 @@ export default function Layout({
       link.click();
       URL.revokeObjectURL(url);
       setBackupMessage("Backup exported.");
+      logActivity("success", "Exported full JSON backup.");
     } catch (error) {
-      setBackupError(error instanceof Error ? error.message : "Could not export the backup.");
+      const msg = error instanceof Error ? error.message : "Could not export the backup.";
+      setBackupError(msg);
+      logActivity("error", `Backup export failed: ${msg}`);
     }
   }
 
@@ -326,10 +467,11 @@ export default function Layout({
     }
   }
 
-  function openSettings() {
+  function openSettings(notice = "") {
     setSettings(getLlmSettings());
     setDriveSettings(getGoogleDriveSettings());
     setDriveStatus(getDriveStatus());
+    setSettingsNotice(notice);
     setSettingsOpen(true);
   }
 
@@ -350,8 +492,7 @@ export default function Layout({
       return;
     }
     if (!driveStatus.configured) {
-      setBackupMessage("Optional: enter your Google OAuth 2.0 Web Client ID in Settings → Cloud Sync to enable Google Drive.");
-      openSettings();
+      openSettings("Optional: enter your Google OAuth 2.0 Web Client ID below to enable Google Drive Cloud Sync. Local IndexedDB works without sign-in.");
       return;
     }
     setCloudBusy(true);
@@ -360,10 +501,34 @@ export default function Layout({
     try {
       await connectGoogleDrive();
       setBackupMessage("Signed in with Google Drive (access token kept in memory only).");
+      logActivity("success", "Connected to Google Drive (in-memory session).");
     } catch (error) {
-      setBackupError(error instanceof Error ? error.message : "Could not sign in with Google.");
+      const msg = error instanceof Error ? error.message : "Could not sign in with Google.";
+      setBackupError(msg);
+      logActivity("error", `Google Drive sign-in failed: ${msg}`);
     } finally {
       setCloudBusy(false);
+    }
+  }
+
+  function stepBadge(stepId: string): string | null {
+    switch (stepId) {
+      case "protocol":
+        return isProtocolLocked ? "Locked" : "Draft";
+      case "search":
+        return progress.papers > 0 ? String(progress.papers) : null;
+      case "screening":
+        return progress.papers > 0 ? `${progress.stageADone}/${progress.papers}` : null;
+      case "full-text":
+        return progress.stageAIncluded > 0 ? `${progress.stageBDone}/${progress.stageAIncluded}` : null;
+      case "extraction":
+        return progress.extractionTotal > 0 ? `${progress.extractionVerified}/${progress.extractionTotal}` : null;
+      case "quality":
+        return progress.included > 0 ? `${progress.qualityConfirmed}/${progress.included}` : null;
+      case "analytics":
+        return progress.included > 0 ? "Ready" : null;
+      default:
+        return null;
     }
   }
 
@@ -383,17 +548,30 @@ export default function Layout({
           </button>
         </div>
 
-        <div className="px-4 pb-3 pt-5">
-          <div className="mb-2.5 px-2.5 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Review workflow</div>
+        <div className="px-4 pb-3 pt-4">
+          <div className="mb-3 rounded-xl border border-slate-200/70 bg-slate-50/70 px-3 py-2.5">
+            <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500">
+              <span>Review progress</span>
+              <span className="tabular-nums text-indigo-600">{progress.percent}%</span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-indigo-600 to-cyan-500 transition-all duration-300"
+                style={{ width: `${progress.percent}%` }}
+              />
+            </div>
+          </div>
+          <div className="mb-2 px-2.5 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Review workflow</div>
           <nav aria-label="Review workflow" className="space-y-1">
             {workflowSteps.map((step, index) => {
               const active = step.id === activeStep;
               const completed = index === 0 && isProtocolLocked;
+              const badge = stepBadge(step.id);
               const Icon = step.icon;
               return (
                 <button
                   aria-current={active ? "step" : undefined}
-                  className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-all duration-200 ${
+                  className={`group flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-all duration-200 ${
                     active
                       ? "bg-gradient-to-r from-indigo-50 to-cyan-50/60 text-indigo-700 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.16)]"
                       : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
@@ -419,12 +597,24 @@ export default function Layout({
                     )}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-semibold">{step.label}</span>
-                    <span className={`mt-0.5 block text-[10px] ${active ? "text-indigo-500" : "text-slate-400"}`}>{step.detail}</span>
+                    <span className="block truncate text-[12.5px] font-semibold">{step.label}</span>
+                    <span className={`mt-0.5 block truncate text-[10px] ${active ? "text-indigo-500" : "text-slate-400"}`}>{step.detail}</span>
                   </span>
-                  <span className={`tabular-nums text-[10px] font-semibold ${active ? "text-indigo-500" : completed ? "text-emerald-500" : "text-slate-300"}`}>
-                    0{index + 1}
-                  </span>
+                  {badge ? (
+                    <span className={`tabular-nums shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                      active
+                        ? "bg-white/90 text-indigo-600"
+                        : badge === "Locked" || badge === "Ready"
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-slate-100 text-slate-500"
+                    }`}>
+                      {badge}
+                    </span>
+                  ) : (
+                    <span className={`tabular-nums text-[10px] font-semibold ${active ? "text-indigo-500" : "text-slate-300"}`}>
+                      0{index + 1}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -441,10 +631,18 @@ export default function Layout({
               Your review stays on this device. AI and Google Drive sync are optional.
             </p>
           </div>
-          <button className="mt-3 flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800" onClick={openSettings}>
+          <button className="mt-3 flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800" onClick={() => openSettings()}>
             <Settings2 size={16} />
             <span className="flex-1 text-xs font-semibold">Settings</span>
             <ChevronDown size={14} className="-rotate-90 text-slate-300" />
+          </button>
+          <button
+            className="mt-0.5 flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800"
+            onClick={() => setActivityOpen(true)}
+            type="button"
+          >
+            <Activity size={15} />
+            <span className="flex-1 text-xs font-semibold">Activity &amp; Help</span>
           </button>
           <button
             className="mt-0.5 flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-slate-500 transition-colors hover:bg-indigo-50 hover:text-indigo-700"
@@ -693,8 +891,9 @@ export default function Layout({
           </div>
         )}
         <main className="mx-auto w-full max-w-[1200px] px-4 pb-10 pt-6 sm:px-8 sm:pt-8">
-          <StepGuideBanner step={activeStep} />
+          <StepGuideBanner isProtocolLocked={isProtocolLocked} step={activeStep} />
           {children}
+          <StepFooterNav activeStep={activeStep} onNavigate={onNavigate} />
         </main>
         <footer className="mx-auto flex w-full max-w-[1200px] flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 px-4 py-6 text-xs text-slate-500 sm:px-8">
           <div>
@@ -733,11 +932,19 @@ export default function Layout({
         <SettingsModal
           driveSettings={driveSettings}
           driveStatus={driveStatus}
-          onClose={() => setSettingsOpen(false)}
+          initialNotice={settingsNotice}
+          onClose={() => { setSettingsOpen(false); setSettingsNotice(""); }}
           onSave={saveSettings}
           setDriveSettings={setDriveSettings}
           settings={settings}
           setSettings={setSettings}
+        />
+      )}
+      {activityOpen && (
+        <ActivityLogDrawer
+          onClose={() => setActivityOpen(false)}
+          onOpenGuide={() => setGuideOpen(true)}
+          onOpenSettings={() => openSettings()}
         />
       )}
       {citeOpen && <CiteModal onClose={() => setCiteOpen(false)} />}
@@ -924,6 +1131,7 @@ function DriveBackupsModal({
 function SettingsModal({
   driveSettings,
   driveStatus,
+  initialNotice,
   onClose,
   onSave,
   setDriveSettings,
@@ -932,6 +1140,7 @@ function SettingsModal({
 }: {
   driveSettings: GoogleDriveSettings;
   driveStatus: DriveStatus;
+  initialNotice?: string;
   onClose: () => void;
   onSave: (event: FormEvent<HTMLFormElement>) => void;
   setDriveSettings: Dispatch<SetStateAction<GoogleDriveSettings>>;
@@ -970,6 +1179,12 @@ function SettingsModal({
           </div>
           <button aria-label="Close settings" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100" onClick={onClose} type="button"><X size={18} /></button>
         </div>
+        {initialNotice && (
+          <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs leading-relaxed text-sky-900" role="status">
+            <Info size={14} className="mt-0.5 shrink-0 text-sky-600" />
+            <span>{initialNotice}</span>
+          </div>
+        )}
         <form className="space-y-4" onSubmit={onSave}>
           <label className="block">
             <span className="mb-1.5 block text-xs font-semibold text-slate-700">Provider</span>

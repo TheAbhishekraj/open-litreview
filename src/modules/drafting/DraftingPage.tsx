@@ -73,6 +73,7 @@ export default function DraftingPage({ projectId, protocol }: DraftingPageProps)
   const [selectedEvidenceIds, setSelectedEvidenceIds] = useState<Set<string>>(new Set());
   const [selectedTableIds, setSelectedTableIds] = useState<Set<string>>(new Set());
   const [selectedFigureIds, setSelectedFigureIds] = useState<Set<string>>(new Set());
+  const [evidenceQuery, setEvidenceQuery] = useState("");
   const [section, setSection] = useState<DraftingSection>(draftingSections[0]);
   const [draft, setDraft] = useState("");
   const [appendix, setAppendix] = useState(() => generateMethodologyEthicsAppendix(protocol));
@@ -288,7 +289,22 @@ export default function DraftingPage({ projectId, protocol }: DraftingPageProps)
 
       {(error || analyticsError) && (
         <div role="alert" className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800">
-          {error && <p>{error}</p>}
+          {error && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p>{error}</p>
+              {/api key|ai settings|provider/i.test(error) && (
+                <button
+                  className="shrink-0 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+                  onClick={() => window.dispatchEvent(new CustomEvent("openlitreview:open-settings", {
+                    detail: { notice: "Configure your Gemini, Groq/OpenAI-compatible API key, or local Ollama endpoint to draft grounded sections." },
+                  }))}
+                  type="button"
+                >
+                  Open AI Settings
+                </button>
+              )}
+            </div>
+          )}
           {analyticsError && <p>{analyticsError}</p>}
         </div>
       )}
@@ -346,27 +362,76 @@ export default function DraftingPage({ projectId, protocol }: DraftingPageProps)
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
               <h2 className="text-lg font-semibold text-slate-900">Evidence inputs</h2>
               <p className="mt-1 text-sm text-slate-600">Select only the verified cells to pass to the writing assistant. Citation keys are assigned to these source papers.</p>
-              <div className="mt-4 max-h-[30rem] space-y-3 overflow-auto">
-                {!workspace?.verifiedEvidence.length && <p className="text-sm text-slate-500">No eligible evidence rows are available.</p>}
-                {workspace?.verifiedEvidence.map((item) => (
-                  <label key={item.extraction.id} className="flex cursor-pointer gap-3 rounded-lg border border-slate-200 p-3 hover:border-indigo-300">
-                    <input
-                      type="checkbox"
-                      checked={selectedEvidenceIds.has(item.extraction.id)}
-                      onChange={() => toggleEvidence(item)}
-                      className="mt-1 h-4 w-4 accent-indigo-600"
-                    />
-                    <span className="min-w-0 text-sm">
-                      <span className="block font-semibold text-slate-900">{item.paper.title}</span>
-                      <span className="text-xs text-slate-500">
-                        {item.paper.year ?? "Year unavailable"} · {item.column} · p. {item.extraction.pageNumber} · <code>{item.citeKey}</code>
-                      </span>
-                      <span className="mt-1 block text-slate-700">{item.extraction.claim}</span>
-                      <q className="mt-1 block border-l-2 border-indigo-200 pl-2 text-xs italic text-slate-600">{item.extraction.quote}</q>
-                    </span>
-                  </label>
-                ))}
-              </div>
+              {(() => {
+                const allRows = workspace?.verifiedEvidence ?? [];
+                const q = evidenceQuery.trim().toLowerCase();
+                const visibleRows = q
+                  ? allRows.filter((item) => (
+                      item.citeKey.toLowerCase().includes(q)
+                      || item.paper.title.toLowerCase().includes(q)
+                      || item.column.toLowerCase().includes(q)
+                      || item.extraction.claim.toLowerCase().includes(q)
+                    ))
+                  : allRows;
+                return (
+                  <>
+                    {allRows.length > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <input
+                          aria-label="Filter verified evidence rows"
+                          className="min-w-[180px] flex-1 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-1.5 text-xs text-slate-700 placeholder:text-slate-400 focus:bg-white"
+                          onChange={(event) => setEvidenceQuery(event.target.value)}
+                          placeholder="Filter by cite key, title, or column…"
+                          type="search"
+                          value={evidenceQuery}
+                        />
+                        <button
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                          disabled={!visibleRows.length}
+                          onClick={() => setSelectedEvidenceIds((current) => {
+                            const next = new Set(current);
+                            for (const row of visibleRows) next.add(row.extraction.id);
+                            return next;
+                          })}
+                          type="button"
+                        >
+                          Select all visible ({visibleRows.length})
+                        </button>
+                        <button
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                          disabled={selectedEvidenceIds.size === 0}
+                          onClick={() => setSelectedEvidenceIds(new Set())}
+                          type="button"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
+                    <div className="mt-4 max-h-[30rem] space-y-3 overflow-auto">
+                      {!allRows.length && <p className="text-sm text-slate-500">No eligible evidence rows are available.</p>}
+                      {allRows.length > 0 && !visibleRows.length && <p className="text-sm text-slate-500">No evidence rows match "{evidenceQuery}".</p>}
+                      {visibleRows.map((item) => (
+                        <label key={item.extraction.id} className="flex cursor-pointer gap-3 rounded-lg border border-slate-200 p-3 hover:border-indigo-300">
+                          <input
+                            type="checkbox"
+                            checked={selectedEvidenceIds.has(item.extraction.id)}
+                            onChange={() => toggleEvidence(item)}
+                            className="mt-1 h-4 w-4 accent-indigo-600"
+                          />
+                          <span className="min-w-0 text-sm">
+                            <span className="block font-semibold text-slate-900">{item.paper.title}</span>
+                            <span className="text-xs text-slate-500">
+                              {item.paper.year ?? "Year unavailable"} · {item.column} · p. {item.extraction.pageNumber} · <code>{item.citeKey}</code>
+                            </span>
+                            <span className="mt-1 block text-slate-700">{item.extraction.claim}</span>
+                            <q className="mt-1 block border-l-2 border-indigo-200 pl-2 text-xs italic text-slate-600">{item.extraction.quote}</q>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
@@ -497,10 +562,10 @@ export default function DraftingPage({ projectId, protocol }: DraftingPageProps)
             <h2 className="text-lg font-semibold text-slate-900">Export review bundle</h2>
             <p className="mt-1 text-sm text-slate-600">The manuscript exports include selected computed tables and the editable disclosure appendix. The workbook includes all five standard tables.</p>
             <div className="mt-4 flex flex-wrap gap-2">
-              <ExportButton onClick={downloadMarkdown} disabled={!draft} label="Markdown" />
-              <ExportButton onClick={downloadLatex} disabled={!draft} label="LaTeX + BibTeX" />
-              <ExportButton onClick={() => void downloadWord()} disabled={!draft || exporting} label="Word (.docx)" busy={exporting} />
-              <ExportButton onClick={downloadWorkbook} disabled={!workbookReady} label="XLSX (five tables)" />
+              <ExportButton onClick={downloadMarkdown} disabled={!draft} disabledHint="Generate or enter draft text above to enable Markdown export" label="Markdown" />
+              <ExportButton onClick={downloadLatex} disabled={!draft} disabledHint="Generate or enter draft text above to enable LaTeX + BibTeX export" label="LaTeX + BibTeX" />
+              <ExportButton onClick={() => void downloadWord()} disabled={!draft || exporting} disabledHint="Generate or enter draft text above to enable Word export" label="Word (.docx)" busy={exporting} />
+              <ExportButton onClick={downloadWorkbook} disabled={!workbookReady} disabledHint="All five computed analytics tables must be ready before exporting XLSX" label="XLSX (five tables)" />
             </div>
             <div className="mt-3 text-xs text-slate-500">
               {selectedPapers.length} cited source paper(s) selected · {selectedTables.length} computed table(s) included in manuscript exports
@@ -516,11 +581,13 @@ export default function DraftingPage({ projectId, protocol }: DraftingPageProps)
 function ExportButton({
   onClick,
   disabled,
+  disabledHint,
   label,
   busy = false,
 }: {
   onClick: () => void;
   disabled: boolean;
+  disabledHint?: string;
   label: string;
   busy?: boolean;
 }) {
@@ -529,6 +596,7 @@ function ExportButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
+      title={disabled && disabledHint ? disabledHint : `Export ${label}`}
       className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
     >
       {busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : label === "Word (.docx)" ? <FileText className="h-4 w-4" /> : <Download className="h-4 w-4" />}

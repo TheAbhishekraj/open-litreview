@@ -13,7 +13,9 @@ import {
   X,
 } from "lucide-react";
 import { db, type PaperRecord, type ProtocolRecord } from "../../db/schema";
+import PaginationBar from "../../components/PaginationBar";
 import RetractionBadge from "../../components/RetractionBadge";
+import { logActivity } from "../../lib/activityLog";
 import {
   downloadDrivePdfAsFile,
   getDriveStatus,
@@ -73,6 +75,10 @@ export default function ScreeningPage({ projectId, protocol, stage, onNavigate }
   const [drivePickerOpen, setDrivePickerOpen] = useState(false);
   const [drivePdfList, setDrivePdfList] = useState<DriveFileSummary[]>([]);
   const [selectedDrivePdfIds, setSelectedDrivePdfIds] = useState<Set<string>>(new Set());
+  const [queueTab, setQueueTab] = useState<"pending" | "completed" | "overrides">("pending");
+  const [auditQuery, setAuditQuery] = useState("");
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditPageSize, setAuditPageSize] = useState(25);
   const pdfInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -163,6 +169,8 @@ export default function ScreeningPage({ projectId, protocol, stage, onNavigate }
         exclusionReason ?? null,
       );
       await reload();
+      logActivity("success", `Recorded Stage ${stage === "title-abstract" ? "A" : "B"} ${decision} for "${paper.title}".`);
+      window.dispatchEvent(new CustomEvent("openlitreview:progress-changed"));
       setNotice(decision === "maybe"
         ? "Borderline decision recorded. This paper remains available for another human decision."
         : `Human ${decision} decision recorded.`);
@@ -394,6 +402,38 @@ export default function ScreeningPage({ projectId, protocol, stage, onNavigate }
     }
   }
 
+  useEffect(() => {
+    setQueueTab("pending");
+    setAuditPage(1);
+  }, [stage]);
+
+  useEffect(() => {
+    if (queueTab !== "pending" || !workspace?.papers.length) return;
+    const handleKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      const firstPaper = workspace.papers[0];
+      if (!firstPaper) return;
+      const suggestion = workspace.suggestions.get(firstPaper.id);
+      if (key === "i") {
+        event.preventDefault();
+        void makeDecision(firstPaper, "include", suggestion);
+      } else if (key === "m") {
+        event.preventDefault();
+        void makeDecision(firstPaper, "maybe", suggestion);
+      } else if (key === "e") {
+        event.preventDefault();
+        void makeDecision(firstPaper, "exclude", suggestion);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  });
+
   const stageTitle = stage === "title-abstract" ? "Stage A · Title & Abstract" : "Stage B · Full-Text Eligibility";
 
   if (!protocol?.lockedAt) {
@@ -575,34 +615,174 @@ export default function ScreeningPage({ projectId, protocol, stage, onNavigate }
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
           <LoaderCircle className="mx-auto mb-2 animate-spin" size={18} /> Loading screening queue…
         </div>
-      ) : workspace.papers.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
-          <Check className="mx-auto text-emerald-600" size={24} />
-          <h2 className="mt-3 text-lg font-bold text-slate-800">No papers in this queue</h2>
-          <p className="mt-1 text-sm text-slate-500">
-            {stage === "title-abstract"
-              ? "All records have a human Stage A decision. New intake records will appear here."
-              : "Only papers explicitly included by a human in Stage A can enter full-text review."}
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {workspace.papers.map((paper) => (
-            <ScreeningCard
-              key={paper.id}
-              busy={Boolean(busy[paper.id] || busy[`pdf:${paper.id}`])}
-              exclusionReason={exclusionReasons[paper.id] ?? ""}
-              onAttachPdf={(event) => void attachPdf(paper, event)}
-              onExclusionReasonChange={(value) => setExclusionReasons((current) => ({ ...current, [paper.id]: value }))}
-              onDecision={(decision, suggestion) => void makeDecision(paper, decision, suggestion)}
-              onPreScreen={() => void preScreen(paper)}
-              paper={paper}
-              stage={stage}
-              suggestion={workspace.suggestions.get(paper.id)}
-            />
-          ))}
-        </div>
-      )}
+      ) : (() => {
+        const stageLogs = (workspace.logs ?? [])
+          .filter((log) => log.stage === stage && log.humanConfirmed === true)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        const latestByPaper = new Map<string, (typeof stageLogs)[number]>();
+        for (const log of stageLogs) {
+          if (!latestByPaper.has(log.paperId)) latestByPaper.set(log.paperId, log);
+        }
+        const completedEntries = [...latestByPaper.values()].filter((log) => log.decision === "include" || log.decision === "exclude");
+        const overrideEntries = completedEntries.filter((log) => log.humanOverride === true);
+        const paperById = new Map(libraryPapers.map((paper) => [paper.id, paper]));
+        const activeAuditList = queueTab === "overrides" ? overrideEntries : completedEntries;
+        const q = auditQuery.trim().toLowerCase();
+        const filteredAudit = q
+          ? activeAuditList.filter((log) => {
+              const p = paperById.get(log.paperId);
+              return (
+                (p?.title ?? "").toLowerCase().includes(q)
+                || (log.exclusionReason ?? log.reason ?? "").toLowerCase().includes(q)
+                || log.decision.toLowerCase().includes(q)
+              );
+            })
+          : activeAuditList;
+        const auditTotalPages = Math.max(1, Math.ceil(filteredAudit.length / auditPageSize));
+        const safeAuditPage = Math.min(auditPage, auditTotalPages);
+        const visibleAudit = filteredAudit.slice((safeAuditPage - 1) * auditPageSize, safeAuditPage * auditPageSize);
+
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs font-semibold shadow-sm" role="tablist">
+                <button
+                  className={`rounded-lg px-3 py-1.5 transition ${queueTab === "pending" ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-50"}`}
+                  onClick={() => setQueueTab("pending")}
+                  role="tab"
+                  type="button"
+                >
+                  Pending Queue ({workspace.papers.length})
+                </button>
+                <button
+                  className={`rounded-lg px-3 py-1.5 transition ${queueTab === "completed" ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-50"}`}
+                  onClick={() => { setQueueTab("completed"); setAuditPage(1); }}
+                  role="tab"
+                  type="button"
+                >
+                  Completed Decisions ({completedEntries.length})
+                </button>
+                <button
+                  className={`rounded-lg px-3 py-1.5 transition ${queueTab === "overrides" ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-50"}`}
+                  onClick={() => { setQueueTab("overrides"); setAuditPage(1); }}
+                  role="tab"
+                  type="button"
+                >
+                  Human Overrides ({overrideEntries.length})
+                </button>
+              </div>
+              {queueTab === "pending" && workspace.papers.length > 0 && (
+                <div className="text-[11px] text-slate-500">
+                  Shortcuts for top card:{" "}
+                  <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px]">I</kbd> Include ·{" "}
+                  <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px]">E</kbd> Exclude ·{" "}
+                  <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px]">M</kbd> Maybe
+                </div>
+              )}
+            </div>
+
+            {queueTab === "pending" ? (
+              workspace.papers.length === 0 ? (
+                <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
+                  <Check className="mx-auto text-emerald-600" size={24} />
+                  <h2 className="mt-3 text-lg font-bold text-slate-800">No papers in this queue</h2>
+                  <p className="mt-1 text-sm text-slate-500">
+                    {stage === "title-abstract"
+                      ? "All records have a human Stage A decision. Switch to 'Completed Decisions' to review them."
+                      : completedEntries.length > 0
+                        ? "All eligible Stage A papers have a Stage B full-text decision. Switch to 'Completed Decisions' to review them."
+                        : "Only papers explicitly included by a human in Stage A can enter full-text review."}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {workspace.papers.map((paper) => (
+                    <ScreeningCard
+                      key={paper.id}
+                      busy={Boolean(busy[paper.id] || busy[`pdf:${paper.id}`])}
+                      exclusionReason={exclusionReasons[paper.id] ?? ""}
+                      onAttachPdf={(event) => void attachPdf(paper, event)}
+                      onExclusionReasonChange={(value) => setExclusionReasons((current) => ({ ...current, [paper.id]: value }))}
+                      onDecision={(decision, suggestion) => void makeDecision(paper, decision, suggestion)}
+                      onPreScreen={() => void preScreen(paper)}
+                      paper={paper}
+                      stage={stage}
+                      suggestion={workspace.suggestions.get(paper.id)}
+                    />
+                  ))}
+                </div>
+              )
+            ) : (
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+                <input
+                  aria-label="Search completed screening decisions"
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-700 placeholder:text-slate-400 focus:bg-white"
+                  onChange={(event) => { setAuditQuery(event.target.value); setAuditPage(1); }}
+                  placeholder="Filter by title, decision, or exclusion reason…"
+                  type="search"
+                  value={auditQuery}
+                />
+                <PaginationBar
+                  itemLabel="decisions"
+                  onPageChange={setAuditPage}
+                  onPageSizeChange={setAuditPageSize}
+                  page={safeAuditPage}
+                  pageSize={auditPageSize}
+                  totalItems={filteredAudit.length}
+                />
+                {visibleAudit.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-400">No matching decisions found.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b bg-slate-50 text-slate-600">
+                          <th className="px-3 py-2 font-semibold">Paper</th>
+                          <th className="px-3 py-2 font-semibold">Human decision</th>
+                          <th className="px-3 py-2 font-semibold">AI suggestion</th>
+                          <th className="px-3 py-2 font-semibold">Reason</th>
+                          <th className="px-3 py-2 font-semibold">Recorded</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleAudit.map((log) => {
+                          const p = paperById.get(log.paperId);
+                          return (
+                            <tr className="border-b border-slate-100 align-top" key={log.id}>
+                              <td className="max-w-sm px-3 py-2.5 font-medium text-slate-800">
+                                {p?.title ?? log.paperId}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold capitalize ${
+                                  log.decision === "include"
+                                    ? "bg-emerald-50 text-emerald-700"
+                                    : "bg-rose-50 text-rose-700"
+                                }`}>
+                                  {log.decision}
+                                </span>
+                                {log.humanOverride && (
+                                  <span className="ml-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                                    Override
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5 capitalize text-slate-500">{log.aiDecision ?? "—"}</td>
+                              <td className="max-w-xs px-3 py-2.5 text-slate-600">{log.exclusionReason ?? log.reason}</td>
+                              <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-slate-400">
+                                {new Date(log.createdAt).toLocaleDateString()}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {drivePickerOpen && (
         <div

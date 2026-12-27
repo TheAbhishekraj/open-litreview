@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { db, type PaperRecord, type ProtocolRecord } from "../../db/schema";
+import PaginationBar from "../../components/PaginationBar";
 import RetractionBadge from "../../components/RetractionBadge";
 import { buildProtocolSearchTerms, enrichWithCrossref, fetchSnowballCandidates, searchAcademicSources } from "./academicSearch";
 import { parseBibTeX, parseCsv, parseRis } from "./importers";
@@ -58,6 +59,9 @@ export default function IntakePage({ projectId, protocol }: IntakePageProps) {
   const [notice, setNotice] = useState("");
   const [handledResults, setHandledResults] = useState<Record<string, string>>({});
   const [snowballing, setSnowballing] = useState<Record<string, boolean>>({});
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [libraryPage, setLibraryPage] = useState(1);
+  const [libraryPageSize, setLibraryPageSize] = useState(25);
   const [processingFiles, setProcessingFiles] = useState("");
   const [pendingPdfs, setPendingPdfs] = useState<PendingPdf[]>([]);
   const [pdfOutcomes, setPdfOutcomes] = useState<PdfIntakeOutcome[]>([]);
@@ -581,19 +585,71 @@ export default function IntakePage({ projectId, protocol }: IntakePageProps) {
 
       <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_rgba(15,23,42,0.025)] sm:p-7">
         <SectionTitle icon={<BookOpen size={16} />} title="Library" subtitle="Saved records are deduplicated across every source. Citation discoveries are queued for screening." />
-        {papers.length ? (
-          <div className="mt-5 divide-y divide-slate-100">
-            {papers.map((paper) => (
-              <LibraryPaper
-                key={paper.id}
-                paper={paper}
-                snowballing={Boolean(snowballing[paper.id])}
-                onSnowball={() => void snowball(paper)}
-                onToggleRetraction={() => void toggleRetraction(paper)}
+        {papers.length ? (() => {
+          const query = libraryQuery.trim().toLowerCase();
+          const filteredPapers = query
+            ? papers.filter((paper) => (
+                paper.title.toLowerCase().includes(query)
+                || (paper.authors ?? []).some((author) => author.toLowerCase().includes(query))
+                || Boolean(paper.doi?.toLowerCase().includes(query))
+                || Boolean(paper.venue?.toLowerCase().includes(query))
+                || String(paper.year ?? "").includes(query)
+              ))
+            : papers;
+          const totalPages = Math.max(1, Math.ceil(filteredPapers.length / libraryPageSize));
+          const safePage = Math.min(libraryPage, totalPages);
+          const visiblePapers = filteredPapers.slice((safePage - 1) * libraryPageSize, safePage * libraryPageSize);
+          return (
+            <div className="mt-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  aria-label="Search library papers"
+                  className="min-w-[220px] flex-1 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-700 placeholder:text-slate-400 focus:bg-white"
+                  onChange={(event) => {
+                    setLibraryQuery(event.target.value);
+                    setLibraryPage(1);
+                  }}
+                  placeholder="Search by title, author, year, venue, or DOI…"
+                  type="search"
+                  value={libraryQuery}
+                />
+              </div>
+              <PaginationBar
+                onPageChange={setLibraryPage}
+                onPageSizeChange={setLibraryPageSize}
+                page={safePage}
+                pageSize={libraryPageSize}
+                totalItems={filteredPapers.length}
               />
-            ))}
-          </div>
-        ) : (
+              {visiblePapers.length ? (
+                <div className="divide-y divide-slate-100">
+                  {visiblePapers.map((paper) => (
+                    <LibraryPaper
+                      key={paper.id}
+                      paper={paper}
+                      snowballing={Boolean(snowballing[paper.id])}
+                      onSnowball={() => void snowball(paper)}
+                      onToggleRetraction={() => void toggleRetraction(paper)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-xl bg-slate-50 px-4 py-6 text-center text-xs text-slate-400">
+                  No papers match "{libraryQuery}".
+                </div>
+              )}
+              {filteredPapers.length > libraryPageSize && (
+                <PaginationBar
+                  onPageChange={setLibraryPage}
+                  onPageSizeChange={setLibraryPageSize}
+                  page={safePage}
+                  pageSize={libraryPageSize}
+                  totalItems={filteredPapers.length}
+                />
+              )}
+            </div>
+          );
+        })() : (
           <div className="mt-5 rounded-xl bg-slate-50 px-4 py-7 text-center text-xs text-slate-400">Your library is empty. Search or import records to get started.</div>
         )}
       </section>
