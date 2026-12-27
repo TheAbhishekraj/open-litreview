@@ -48,7 +48,7 @@ import {
   type DriveStatus,
   type GoogleDriveSettings,
 } from "../lib/googleDriveSync";
-import { getLlmSettings, saveLlmSettings, type LlmProvider, type LlmSettings } from "../lib/llm";
+import { getLlmSettings, providerCatalog, saveLlmSettings, testLlmConnection, type LlmProvider, type LlmSettings } from "../lib/llm";
 import { latestHumanDecisions } from "../modules/screening/screeningStorage";
 import ActivityLogDrawer from "./ActivityLogDrawer";
 import StepGuideBanner, { StepFooterNav } from "./StepGuideBanner";
@@ -68,6 +68,9 @@ const workflowSteps = [
 const providerDefaults: Record<LlmProvider, Pick<LlmSettings, "model" | "baseUrl">> = {
   gemini: { model: "gemini-2.5-flash", baseUrl: "" },
   groq: { model: "llama-3.3-70b-versatile", baseUrl: "https://api.groq.com/openai/v1" },
+  openrouter: { model: "meta-llama/llama-3.3-70b-instruct:free", baseUrl: "https://openrouter.ai/api/v1" },
+  openai: { model: "gpt-4o-mini", baseUrl: "https://api.openai.com/v1" },
+  anthropic: { model: "claude-3-5-sonnet-latest", baseUrl: "https://api.anthropic.com/v1" },
   ollama: { model: "llama3.2", baseUrl: "http://localhost:11434" },
 };
 
@@ -1148,8 +1151,29 @@ function SettingsModal({
   setSettings: Dispatch<SetStateAction<LlmSettings>>;
 }) {
   const isOllama = settings.provider === "ollama";
+  const activePreset = providerCatalog.find((p) => p.id === settings.provider) ?? providerCatalog[0];
+  const isCustomModel = !activePreset.models.includes(settings.model);
+  const [customModelMode, setCustomModelMode] = useState(isCustomModel);
+  const [testingApi, setTestingApi] = useState(false);
+  const [apiFeedback, setApiFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [driveConnecting, setDriveConnecting] = useState(false);
   const [driveFeedback, setDriveFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+
+  async function handleTestApi() {
+    setTestingApi(true);
+    setApiFeedback(null);
+    try {
+      const msg = await testLlmConnection(settings);
+      setApiFeedback({ tone: "ok", text: msg });
+    } catch (error) {
+      setApiFeedback({
+        tone: "err",
+        text: error instanceof Error ? error.message : "Could not connect to AI provider.",
+      });
+    } finally {
+      setTestingApi(false);
+    }
+  }
 
   async function handleConnectDrive() {
     setDriveConnecting(true);
@@ -1192,13 +1216,15 @@ function SettingsModal({
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm"
               onChange={(event) => {
                 const provider = event.target.value as LlmProvider;
+                setCustomModelMode(false);
+                setApiFeedback(null);
                 setSettings((current) => ({ ...current, provider, ...providerDefaults[provider] }));
               }}
               value={settings.provider}
             >
-              <option value="gemini">Google Gemini (free tier)</option>
-              <option value="groq">Groq / OpenAI-compatible</option>
-              <option value="ollama">Ollama (local)</option>
+              {providerCatalog.map((preset) => (
+                <option key={preset.id} value={preset.id}>{preset.label}</option>
+              ))}
             </select>
           </label>
           {!isOllama && (
@@ -1216,14 +1242,59 @@ function SettingsModal({
           )}
           <label className="block">
             <span className="mb-1.5 block text-xs font-semibold text-slate-700">Model</span>
-            <input className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm" onChange={(event) => setSettings((current) => ({ ...current, model: event.target.value }))} required value={settings.model} />
+            <select
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm"
+              onChange={(event) => {
+                const val = event.target.value;
+                if (val === "__custom__") {
+                  setCustomModelMode(true);
+                } else {
+                  setCustomModelMode(false);
+                  setSettings((current) => ({ ...current, model: val }));
+                }
+              }}
+              value={customModelMode || !activePreset.models.includes(settings.model) ? "__custom__" : settings.model}
+            >
+              {activePreset.models.map((modelId) => (
+                <option key={modelId} value={modelId}>{modelId}</option>
+              ))}
+              <option value="__custom__">Custom model ID…</option>
+            </select>
           </label>
-          {settings.provider !== "gemini" && (
+          {(customModelMode || !activePreset.models.includes(settings.model)) && (
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">Custom model ID</span>
+              <input
+                className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"
+                onChange={(event) => setSettings((current) => ({ ...current, model: event.target.value }))}
+                placeholder="Enter exact model ID"
+                required
+                value={settings.model}
+              />
+            </label>
+          )}
+          {activePreset.needsBaseUrl && (
             <label className="block">
               <span className="mb-1.5 block text-xs font-semibold text-slate-700">API base URL</span>
               <input className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm" onChange={(event) => setSettings((current) => ({ ...current, baseUrl: event.target.value }))} required value={settings.baseUrl} />
               {isOllama && <span className="mt-1.5 block text-[11px] text-slate-400">Ollama must allow browser requests from this app’s origin.</span>}
             </label>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+              disabled={testingApi}
+              onClick={() => void handleTestApi()}
+              type="button"
+            >
+              {testingApi ? <LoaderCircle size={13} className="animate-spin" /> : <Sparkles size={13} />}
+              {testingApi ? "Testing…" : "Test API Connection"}
+            </button>
+          </div>
+          {apiFeedback && (
+            <p className={`rounded-lg px-3 py-2 text-[11px] ${apiFeedback.tone === "err" ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`} role="status">
+              {apiFeedback.text}
+            </p>
           )}
 
           <div className="border-t border-slate-200 pt-5">
@@ -1231,7 +1302,7 @@ function SettingsModal({
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-sky-600">Cloud Sync (Google Drive — Optional)</div>
                 <p className="mt-0.5 text-[11px] text-slate-500">
-                  100% optional. Uses scope <code>drive.file</code> and keeps the OAuth token in memory only.
+                  Optional 1-click backup sync and Drive PDF picker. Local IndexedDB works without sign-in.
                 </p>
               </div>
               <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold ${driveStatus.connected ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
@@ -1239,68 +1310,73 @@ function SettingsModal({
               </span>
             </div>
 
-            <div className="mt-3 space-y-3">
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-slate-700">Google OAuth 2.0 Web Client ID</span>
-                <input
-                  autoComplete="off"
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
-                  onChange={(event) => setDriveSettings((current) => ({ ...current, clientId: event.target.value }))}
-                  placeholder="1234567890-abc.apps.googleusercontent.com"
-                  type="text"
-                  value={driveSettings.clientId}
-                />
-                <span className="mt-1 block text-[10px] text-slate-400">
-                  Saved in localStorage. Falls back to <code>VITE_GOOGLE_CLIENT_ID</code> if left blank.
-                </span>
-              </label>
-
-              <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-slate-700">Google Picker API Key (optional)</span>
-                <input
-                  autoComplete="off"
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
-                  onChange={(event) => setDriveSettings((current) => ({ ...current, apiKey: event.target.value }))}
-                  placeholder="AIza... (optional for native Google Picker)"
-                  type="password"
-                  value={driveSettings.apiKey}
-                />
-                <span className="mt-1 block text-[10px] text-slate-400">
-                  Falls back to <code>VITE_GOOGLE_API_KEY</code>. Without it, a built-in Drive PDF selector is used.
-                </span>
-              </label>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                {driveStatus.connected ? (
-                  <button
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-                    onClick={() => {
-                      disconnectGoogleDrive();
-                      setDriveFeedback({ tone: "ok", text: "Disconnected from Google Drive." });
-                    }}
-                    type="button"
-                  >
-                    <CloudOff size={14} /> Disconnect
-                  </button>
-                ) : (
-                  <button
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-700 hover:bg-sky-100 disabled:opacity-50"
-                    disabled={driveConnecting}
-                    onClick={() => void handleConnectDrive()}
-                    type="button"
-                  >
-                    {driveConnecting ? <LoaderCircle size={14} className="animate-spin" /> : <Cloud size={14} />}
-                    {driveConnecting ? "Connecting…" : "Connect Google Drive"}
-                  </button>
-                )}
-              </div>
-
-              {driveFeedback && (
-                <p className={`rounded-lg px-3 py-2 text-[11px] ${driveFeedback.tone === "err" ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`}>
-                  {driveFeedback.text}
-                </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {driveStatus.connected ? (
+                <button
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                  onClick={() => {
+                    disconnectGoogleDrive();
+                    setDriveFeedback({ tone: "ok", text: "Signed out of Google Drive." });
+                  }}
+                  type="button"
+                >
+                  <CloudOff size={14} /> Sign out
+                </button>
+              ) : (
+                <button
+                  className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:border-sky-300 hover:bg-sky-50/60 disabled:opacity-50"
+                  disabled={driveConnecting}
+                  onClick={() => void handleConnectDrive()}
+                  type="button"
+                >
+                  {driveConnecting ? <LoaderCircle size={14} className="animate-spin" /> : <GoogleIcon />}
+                  {driveConnecting ? "Connecting…" : "Sign in with Google"}
+                </button>
               )}
             </div>
+
+            {driveFeedback && (
+              <p className={`mt-2.5 rounded-lg px-3 py-2 text-[11px] ${driveFeedback.tone === "err" ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`}>
+                {driveFeedback.text}
+              </p>
+            )}
+
+            <details className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
+              <summary className="cursor-pointer text-[11px] font-semibold text-slate-600 hover:text-slate-900">
+                Advanced: Custom Google Cloud Client ID (for self-hosting)
+              </summary>
+              <div className="mt-3 space-y-3">
+                <label className="block">
+                  <span className="mb-1 block text-xs font-semibold text-slate-700">Google OAuth 2.0 Web Client ID</span>
+                  <input
+                    autoComplete="off"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                    onChange={(event) => setDriveSettings((current) => ({ ...current, clientId: event.target.value }))}
+                    placeholder="1234567890-abc.apps.googleusercontent.com"
+                    type="text"
+                    value={driveSettings.clientId}
+                  />
+                  <span className="mt-1 block text-[10px] text-slate-400">
+                    Saved in localStorage. Falls back to <code>VITE_GOOGLE_CLIENT_ID</code>.
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-xs font-semibold text-slate-700">Google Picker API Key (optional)</span>
+                  <input
+                    autoComplete="off"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                    onChange={(event) => setDriveSettings((current) => ({ ...current, apiKey: event.target.value }))}
+                    placeholder="AIza... (optional for native Google Picker)"
+                    type="password"
+                    value={driveSettings.apiKey}
+                  />
+                  <span className="mt-1 block text-[10px] text-slate-400">
+                    Falls back to <code>VITE_GOOGLE_API_KEY</code>. Uses minimal <code>drive.file</code> scope with in-memory tokens.
+                  </span>
+                </label>
+              </div>
+            </details>
           </div>
 
           <div className="flex justify-end gap-2 pt-3">

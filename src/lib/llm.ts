@@ -1,7 +1,92 @@
 import type { Picoc, RefinedProtocol } from "../types/protocol";
 import type { ProtocolRecord } from "../db/schema";
 
-export type LlmProvider = "gemini" | "groq" | "ollama";
+export type LlmProvider = "gemini" | "groq" | "openrouter" | "openai" | "anthropic" | "ollama";
+
+export interface ProviderPreset {
+  id: LlmProvider;
+  label: string;
+  defaultModel: string;
+  defaultBaseUrl: string;
+  models: string[];
+  needsKey: boolean;
+  needsBaseUrl: boolean;
+}
+
+export const providerCatalog: readonly ProviderPreset[] = [
+  {
+    id: "gemini",
+    label: "Google Gemini (Free tier)",
+    defaultModel: "gemini-2.5-flash",
+    defaultBaseUrl: "",
+    models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+    needsKey: true,
+    needsBaseUrl: false,
+  },
+  {
+    id: "groq",
+    label: "Groq (Free tier · Fast)",
+    defaultModel: "llama-3.3-70b-versatile",
+    defaultBaseUrl: "https://api.groq.com/openai/v1",
+    models: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen-qwq-32b"],
+    needsKey: true,
+    needsBaseUrl: true,
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter (Free & Paid)",
+    defaultModel: "meta-llama/llama-3.3-70b-instruct:free",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    models: [
+      "meta-llama/llama-3.3-70b-instruct:free",
+      "deepseek/deepseek-r1:free",
+      "google/gemini-2.0-flash-exp:free",
+      "openai/gpt-4o-mini",
+      "anthropic/claude-3.5-sonnet",
+    ],
+    needsKey: true,
+    needsBaseUrl: true,
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    defaultModel: "gpt-4o-mini",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    models: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+    needsKey: true,
+    needsBaseUrl: true,
+  },
+  {
+    id: "anthropic",
+    label: "Anthropic (Claude)",
+    defaultModel: "claude-3-5-sonnet-latest",
+    defaultBaseUrl: "https://api.anthropic.com/v1",
+    models: ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest"],
+    needsKey: true,
+    needsBaseUrl: false,
+  },
+  {
+    id: "ollama",
+    label: "Ollama (100% Local / Offline)",
+    defaultModel: "llama3.2",
+    defaultBaseUrl: "http://localhost:11434",
+    models: ["llama3.2", "qwen2.5:7b", "mistral"],
+    needsKey: false,
+    needsBaseUrl: true,
+  },
+] as const;
+
+export async function testLlmConnection(settings: LlmSettings): Promise<string> {
+  if (settings.provider !== "ollama" && !settings.apiKey.trim()) {
+    throw new Error("Enter your API key first.");
+  }
+  if (!settings.model.trim()) {
+    throw new Error("Choose or enter a model ID first.");
+  }
+  const reply = await requestCompletion('Reply with valid JSON: {"status":"ok"}', settings);
+  if (!reply.trim()) throw new Error("Provider returned an empty response.");
+  return `Connected to ${settings.provider} (${settings.model}).`;
+}
 
 export interface LlmSettings {
   provider: LlmProvider;
@@ -426,14 +511,51 @@ async function requestCompletion(prompt: string, settings: LlmSettings): Promise
     return part.text;
   }
 
-  const baseUrl = settings.provider === "ollama"
-    ? settings.baseUrl.trim() || "http://localhost:11434"
-    : settings.baseUrl.trim() || "https://api.groq.com/openai/v1";
+  if (settings.provider === "anthropic") {
+    const base = (settings.baseUrl.trim() || "https://api.anthropic.com/v1").replace(/\/+$/, "");
+    const endpoint = base.endsWith("/messages") ? base : `${base}/messages`;
+    const response = await fetchWithRetryHandling(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": settings.apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+      body: JSON.stringify({
+        model: settings.model,
+        max_tokens: 4096,
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+    const payload: unknown = await response.json();
+    if (!isRecord(payload) || !Array.isArray(payload.content)) {
+      throw new Error("Anthropic returned an unexpected response.");
+    }
+    const textBlock = payload.content.find((item: unknown) => isRecord(item) && typeof item.text === "string");
+    if (!isRecord(textBlock) || typeof textBlock.text !== "string") {
+      throw new Error("Anthropic did not return text.");
+    }
+    return textBlock.text;
+  }
+
+  const defaultOpenAiBase = settings.provider === "ollama"
+    ? "http://localhost:11434"
+    : settings.provider === "openrouter"
+      ? "https://openrouter.ai/api/v1"
+      : settings.provider === "openai"
+        ? "https://api.openai.com/v1"
+        : "https://api.groq.com/openai/v1";
+  const baseUrl = settings.baseUrl.trim() || defaultOpenAiBase;
   const endpoint = baseUrl.replace(/\/+$/, "").endsWith("/chat/completions")
     ? baseUrl.replace(/\/+$/, "")
     : `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (settings.provider === "groq") headers.Authorization = `Bearer ${settings.apiKey}`;
+  if (settings.provider !== "ollama") headers.Authorization = `Bearer ${settings.apiKey}`;
+  if (settings.provider === "openrouter") {
+    headers["HTTP-Referer"] = "https://theabhishekraj.github.io/open-litreview/";
+    headers["X-Title"] = "OpenLitReview";
+  }
   const response = await fetchWithRetryHandling(endpoint, {
     method: "POST",
     headers,
@@ -519,7 +641,12 @@ function parseRefinedProtocol(text: string): RefinedProtocol {
 }
 
 function isProvider(value: unknown): value is LlmProvider {
-  return value === "gemini" || value === "groq" || value === "ollama";
+  return value === "gemini"
+    || value === "groq"
+    || value === "openrouter"
+    || value === "openai"
+    || value === "anthropic"
+    || value === "ollama";
 }
 
 function isPicoc(value: unknown): value is Picoc {

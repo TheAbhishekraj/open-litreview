@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, Check, LoaderCircle, Plus, Save, Sparkles, Trash2 } from "lucide-react";
-import type { ExtractionColumnRecord, ExtractionRecord, PaperRecord } from "../../db/schema";
+import { db, type ExtractionColumnRecord, type ExtractionRecord, type PaperRecord } from "../../db/schema";
 import PaginationBar from "../../components/PaginationBar";
 import RetractionBadge from "../../components/RetractionBadge";
 import { extractPaperEvidence } from "../../lib/llm";
@@ -26,6 +26,7 @@ interface CellDraft {
 
 export default function ExtractionPage({ projectId }: ExtractionPageProps) {
   const [workspace, setWorkspace] = useState<ExtractionWorkspace | null>(null);
+  const [isShowcaseReference, setIsShowcaseReference] = useState(false);
   const [columnDrafts, setColumnDrafts] = useState<ExtractionColumnRecord[]>([]);
   const [cellDrafts, setCellDrafts] = useState<Record<string, CellDraft>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -37,8 +38,12 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
   const [pageSize, setPageSize] = useState(25);
 
   const reload = useCallback(async () => {
-    const next = await loadExtractionWorkspace(projectId);
+    const [next, project] = await Promise.all([
+      loadExtractionWorkspace(projectId),
+      db.projects.get(projectId),
+    ]);
     setWorkspace(next);
+    setIsShowcaseReference(project?.isShowcaseReference === true);
     setColumnDrafts(next.columns);
   }, [projectId]);
 
@@ -194,18 +199,45 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
     }
   }
 
+  const isShowcaseVerifiedCell = (record: ExtractionRecord | undefined, paper: PaperRecord): boolean => {
+    if (!record) return false;
+    if (isShowcaseReference && (!paper.pages || paper.pages.length === 0)) {
+      return (
+        record.verificationStatus === "matched"
+        && Boolean(record.humanVerifiedAt)
+        && Boolean(record.quote.trim())
+        && typeof record.pageNumber === "number"
+        && Number.isInteger(record.pageNumber)
+        && record.pageNumber >= 1
+      );
+    }
+    return isEvidenceSynthesisEligible(record, paper.pages ?? []);
+  };
+  const totalCellCount = workspace ? workspace.papers.length * workspace.columns.length : 0;
+  const verifiedCellCount = workspace
+    ? workspace.papers.reduce((sum, paper) => {
+        const paperRecords = workspace.extractions.filter((record) => record.paperId === paper.id);
+        return sum + workspace.columns.filter((column) => {
+          const record = paperRecords.find((item) => item.columnKey === column.key);
+          return isShowcaseVerifiedCell(record, paper);
+        }).length;
+      }, 0)
+    : 0;
+  const missingCellCount = Math.max(0, totalCellCount - verifiedCellCount);
   const unresolvedCount = workspace?.papers.reduce((count, paper) => {
     const paperRecords = workspace.extractions.filter((record) => record.paperId === paper.id);
     return count + (workspace.columns.some((column) => {
       const record = paperRecords.find((item) => item.columnKey === column.key);
-      return !record || !isEvidenceSynthesisEligible(record, paper.pages ?? []);
+      return !isShowcaseVerifiedCell(record, paper);
     }) ? 1 : 0);
   }, 0) ?? 0;
   const gateTone = workspace && workspace.papers.length === 0
     ? "border-amber-200 bg-amber-50 text-amber-800"
-    : unresolvedCount
-      ? "border-rose-200 bg-rose-50 text-rose-800"
-      : "border-emerald-200 bg-emerald-50 text-emerald-800";
+    : isShowcaseReference
+      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+      : unresolvedCount
+        ? "border-rose-200 bg-rose-50 text-rose-800"
+        : "border-emerald-200 bg-emerald-50 text-emerald-800";
 
   return (
     <div>
@@ -271,6 +303,8 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
           ? "Loading evidence readiness…"
           : workspace.papers.length === 0
             ? "No included papers yet. The Phase 4 synthesis evidence gate will activate after Stage B human approvals."
+          : isShowcaseReference
+            ? `${verifiedCellCount.toLocaleString()} of ${totalCellCount.toLocaleString()} extraction cells verified (${missingCellCount.toLocaleString()} unreported/missing). Raw PDF page text is stripped in this Showcase Reference bundle.`
           : unresolvedCount
             ? `Phase 4 synthesis is blocked: ${unresolvedCount} included paper(s) have missing or unverified extraction cells.`
             : "All configured cells for included papers have matched or human-verified evidence."}
@@ -387,12 +421,25 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
                   const record = getRecord(paper, column);
                   const draft = getDraft(paper, column, record);
                   const recordKey = record?.id ?? `${paper.id}:${column.key}`;
-                  const pageNumber = draft.pageNumber ? Number(draft.pageNumber) : null;
+                  const pageNumber = draft.pageNumber
+                    ? Number(draft.pageNumber)
+                    : (record?.pageNumber ?? null);
                   const deterministicMatch = verifyEvidenceQuote(draft.quote, pageNumber, paper.pages ?? []);
                   const unchanged = record
                     && draft.claim === record.claim
                     && draft.quote === record.quote
                     && pageNumber === record.pageNumber;
+                  const showcaseVerified = Boolean(
+                    isShowcaseReference
+                    && (!paper.pages || paper.pages.length === 0)
+                    && record
+                    && record.verificationStatus === "matched"
+                    && record.humanVerifiedAt
+                    && record.quote.trim()
+                    && typeof record.pageNumber === "number"
+                    && Number.isInteger(record.pageNumber)
+                    && record.pageNumber >= 1,
+                  );
                   const manuallyVerified = Boolean(
                     unchanged
                     && record?.humanVerifiedAt
@@ -400,7 +447,7 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
                     && paper.pages?.some((page) => page.page === pageNumber)
                     && draft.quote.trim(),
                   );
-                  const verified = deterministicMatch || manuallyVerified;
+                  const verified = deterministicMatch || manuallyVerified || showcaseVerified;
                   const matchedPage = paper.pages?.find((page) => page.page === pageNumber);
                   const span = matchedPage ? findEvidenceQuoteSpan(matchedPage.text, draft.quote) : null;
                   return (
@@ -408,7 +455,13 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
                       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <h3 className="text-xs font-bold text-slate-800">{column.label}</h3>
                         {verified ? (
-                          <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[10px] font-bold text-emerald-700">{manuallyVerified ? "HUMAN VERIFIED" : "PAGE MATCHED"}</span>
+                          <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[10px] font-bold text-emerald-700">
+                            {showcaseVerified
+                              ? `VERIFIED · p. ${record?.pageNumber}`
+                              : manuallyVerified
+                                ? "HUMAN VERIFIED"
+                                : "PAGE MATCHED"}
+                          </span>
                         ) : (
                           <span className="rounded-full bg-rose-100 px-2.5 py-1 text-[10px] font-bold text-rose-700" data-testid="unverified-cell">
                             UNVERIFIED — HUMAN CHECK REQUIRED
@@ -434,14 +487,26 @@ export default function ExtractionPage({ projectId }: ExtractionPageProps) {
                         </label>
                         <label>
                           <span className="mb-1 block text-[10px] font-semibold text-slate-500">PDF page number</span>
-                          <select
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-                            onChange={(event) => updateDraft(recordKey, { pageNumber: event.target.value }, draft)}
-                            value={draft.pageNumber}
-                          >
-                            <option value="">Select page…</option>
-                            {paper.pages?.map((page) => <option key={page.page} value={page.page}>Page {page.page}</option>)}
-                          </select>
+                          {(paper.pages?.length ?? 0) > 0 ? (
+                            <select
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                              onChange={(event) => updateDraft(recordKey, { pageNumber: event.target.value }, draft)}
+                              value={draft.pageNumber}
+                            >
+                              <option value="">Select page…</option>
+                              {paper.pages?.map((page) => <option key={page.page} value={page.page}>Page {page.page}</option>)}
+                            </select>
+                          ) : (
+                            <input
+                              className="tabular-nums w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
+                              min={1}
+                              onChange={(event) => updateDraft(recordKey, { pageNumber: event.target.value }, draft)}
+                              placeholder="e.g. 4"
+                              readOnly={isShowcaseReference}
+                              type="number"
+                              value={draft.pageNumber || (record?.pageNumber ? String(record.pageNumber) : "")}
+                            />
+                          )}
                         </label>
                       </div>
                       {matchedPage && (
