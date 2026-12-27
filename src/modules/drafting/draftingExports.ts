@@ -1,17 +1,25 @@
 import {
+  AlignmentType,
+  BorderStyle,
   Document,
+  Footer,
+  Header,
   HeadingLevel,
+  ImageRun,
   Packer,
+  PageNumber,
   Paragraph,
   Table,
   TableCell,
   TableRow,
+  TextRun,
   WidthType,
 } from "docx";
 import * as XLSX from "xlsx";
-import type { AnalyticsTable } from "../analytics/organicStats";
+import type { AnalyticsTable, OrganicAnalyticsSnapshot } from "../analytics/organicStats";
 import type { ProtocolRecord } from "../../db/schema";
 import type { VerifiedDraftEvidence } from "./draftingEvidence";
+import { renderAnnualTrendPng, renderPrismaFlowPng } from "./docxFigures";
 
 type TableShape = {
   id?: string;
@@ -217,48 +225,339 @@ export function buildLatexExport(
   return { tex, bib };
 }
 
+export interface WordExportContext {
+  protocol?: ProtocolRecord | null;
+  snapshot?: OrganicAnalyticsSnapshot | null;
+  title?: string;
+}
+
+const DOC_FONT = "Calibri";
+const NO_BORDER = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
+const RULE_DARK = { style: BorderStyle.SINGLE, size: 8, color: "1E293B" };
+const RULE_LIGHT = { style: BorderStyle.SINGLE, size: 4, color: "CBD5E1" };
+
+function buildBooktabsTable(headers: string[], rows: string[][]): Table {
+  const isNumericCol = (colIndex: number) => {
+    if (!rows.length) return false;
+    const sample = rows.map((row) => (row[colIndex] ?? "").trim()).filter(Boolean);
+    if (!sample.length) return false;
+    return sample.every((val) => /^-?[\d,]+(?:\.\d+)?%?$/.test(val));
+  };
+  const numericFlags = headers.map((_, idx) => isNumericCol(idx));
+
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [
+      new TableRow({
+        tableHeader: true,
+        cantSplit: true,
+        children: headers.map((header, colIdx) => (
+          new TableCell({
+            borders: { top: RULE_DARK, bottom: RULE_DARK, left: NO_BORDER, right: NO_BORDER },
+            shading: { fill: "F1F5F9" },
+            margins: { top: 80, bottom: 80, left: 70, right: 70 },
+            children: [
+              new Paragraph({
+                alignment: numericFlags[colIdx] ? AlignmentType.RIGHT : AlignmentType.LEFT,
+                children: [new TextRun({ text: header, font: DOC_FONT, bold: true, size: 20, color: "0F172A" })],
+              }),
+            ],
+          })
+        )),
+      }),
+      ...rows.map((row, rowIdx) => {
+        const isLast = rowIdx === rows.length - 1;
+        return new TableRow({
+          cantSplit: true,
+          children: headers.map((_, colIdx) => (
+            new TableCell({
+              borders: {
+                top: NO_BORDER,
+                bottom: isLast ? RULE_DARK : RULE_LIGHT,
+                left: NO_BORDER,
+                right: NO_BORDER,
+              },
+              margins: { top: 65, bottom: 65, left: 70, right: 70 },
+              children: [
+                new Paragraph({
+                  alignment: numericFlags[colIdx] ? AlignmentType.RIGHT : AlignmentType.LEFT,
+                  children: [new TextRun({ text: row[colIdx] ?? "", font: DOC_FONT, size: 20, color: "1E293B" })],
+                }),
+              ],
+            })
+          )),
+        });
+      }),
+    ],
+  });
+}
+
+function tableCaption(number: number, label: string): Paragraph {
+  return new Paragraph({
+    keepNext: true,
+    spacing: { before: 220, after: 80 },
+    children: [
+      new TextRun({ text: `Table ${number}. `, font: DOC_FONT, bold: true, size: 20, color: "0F172A" }),
+      new TextRun({ text: label, font: DOC_FONT, size: 20, color: "334155" }),
+    ],
+  });
+}
+
+function figureCaption(number: number, label: string): Paragraph {
+  return new Paragraph({
+    alignment: AlignmentType.CENTER,
+    spacing: { before: 60, after: 200 },
+    children: [
+      new TextRun({ text: `Figure ${number}. ${label}`, font: DOC_FONT, italics: true, size: 20, color: "334155" }),
+    ],
+  });
+}
+
+function sectionHeading(text: string): Paragraph {
+  return new Paragraph({
+    heading: HeadingLevel.HEADING_1,
+    keepNext: true,
+    spacing: { before: 260, after: 100 },
+    children: [new TextRun({ text, font: DOC_FONT, bold: true, size: 26, color: "0F172A" })],
+  });
+}
+
+function formatAuthorShort(authors: string[] | undefined): string {
+  const list = authors ?? [];
+  if (!list.length) return "Unknown";
+  const first = list[0].trim();
+  return list.length > 1 ? `${first} et al.` : first;
+}
+
 export async function buildWordExport(
   content: string,
   tables: NumberedAnalyticsTable[],
   appendix: string,
   evidence: VerifiedDraftEvidence[],
+  context: WordExportContext = {},
 ): Promise<Blob> {
+  const { protocol = null, snapshot = null } = context;
+  const manuscriptTitle = context.title?.trim() || "Systematic Literature Review Manuscript";
   const children: Array<Paragraph | Table> = [
-    new Paragraph({ text: "Review Draft", heading: HeadingLevel.TITLE }),
-    ...toParagraphs(content),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 80 },
+      children: [new TextRun({ text: manuscriptTitle, font: DOC_FONT, bold: true, size: 34, color: "0F172A" })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 220 },
+      children: [
+        new TextRun({
+          text: `Prepared with OpenLitReview  ·  ${new Date().toLocaleDateString()}  ·  PRISMA 2020 Compliant`,
+          font: DOC_FONT,
+          italics: true,
+          size: 20,
+          color: "475569",
+        }),
+      ],
+    }),
   ];
-  for (const { table, number, label } of tables) {
-    children.push(new Paragraph({ text: `Table ${number}. ${label}`, heading: HeadingLevel.HEADING_2 }));
-    const { headers, rows } = getTableGrid(table);
-    if (headers.length) {
-      children.push(new Table({
-        width: { size: 100, type: WidthType.PERCENTAGE },
-        rows: [
-          new TableRow({
-            tableHeader: true,
-            children: headers.map((header) => new TableCell({ children: [new Paragraph(header)] })),
-          }),
-          ...rows.map((row) => new TableRow({
-            children: headers.map((_, index) => new TableCell({
-              children: [new Paragraph(row[index] ?? "")],
-            })),
-          })),
-        ],
+
+  // Body content from editor (converted cleanly to paragraphs)
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      children.push(new Paragraph({ spacing: { after: 60 } }));
+      continue;
+    }
+    if (trimmed.startsWith("### ")) {
+      children.push(new Paragraph({
+        heading: HeadingLevel.HEADING_3,
+        keepNext: true,
+        spacing: { before: 160, after: 60 },
+        children: [new TextRun({ text: trimmed.slice(4), font: DOC_FONT, bold: true, size: 22, color: "0F172A" })],
       }));
+    } else if (trimmed.startsWith("## ")) {
+      children.push(sectionHeading(trimmed.slice(3)));
+    } else if (trimmed.startsWith("# ")) {
+      children.push(sectionHeading(trimmed.slice(2)));
     } else {
-      children.push(new Paragraph("[No tabular data supplied by the computed analytics artifact.]"));
+      children.push(new Paragraph({
+        spacing: { after: 90, line: 276 },
+        children: [new TextRun({ text: line, font: DOC_FONT, size: 22, color: "1E293B" })],
+      }));
     }
   }
-  children.push(new Paragraph({ text: "References", heading: HeadingLevel.HEADING_1 }));
-  const references = [...new Map(evidence.map(({ paper, citeKey }) => [paper.id, { paper, citeKey }])).values()];
-  children.push(...(references.length
-    ? references.map(({ paper, citeKey }) => new Paragraph(
-        `[${citeKey}] ${(paper.authors ?? []).join(", ") || "Author unavailable"}${paper.year ? ` (${paper.year})` : ""}. ${paper.title}.${paper.doi ? ` https://doi.org/${paper.doi}` : ""}`,
-      ))
-    : [new Paragraph("No selected verified sources.")]));
-  children.push(new Paragraph({ text: "Appendix. Methodology and AI Ethics Disclosure", heading: HeadingLevel.HEADING_1 }));
-  children.push(...toParagraphs(appendix));
-  return Packer.toBlob(new Document({ sections: [{ children }] }));
+
+  let tableCounter = 0;
+
+  // Table 1: PICOC Protocol Specification (when protocol is provided)
+  if (protocol) {
+    tableCounter += 1;
+    children.push(tableCaption(tableCounter, "PICOC Protocol Specification."));
+    children.push(buildBooktabsTable(
+      ["PICOC Element", "Specification"],
+      [
+        ["Population", protocol.picoc?.population || "Not recorded"],
+        ["Intervention", protocol.picoc?.intervention || "Not recorded"],
+        ["Comparison", protocol.picoc?.comparison || "Not recorded"],
+        ["Outcome", protocol.picoc?.outcome || "Not recorded"],
+        ["Context", protocol.picoc?.context || "Not recorded"],
+        ["Date Range", `${protocol.startYear ?? "—"}–${protocol.endYear ?? "—"}`],
+      ],
+    ));
+  }
+
+  // Table 2: PRISMA 2020 Study Selection Census (when snapshot is provided)
+  if (snapshot) {
+    const p = snapshot.stats.prisma;
+    tableCounter += 1;
+    children.push(tableCaption(tableCounter, "PRISMA 2020 Study Selection Census."));
+    children.push(buildBooktabsTable(
+      ["Selection Stage", "Count (n)"],
+      [
+        ["Records identified from databases", String(p.identifiedFromDatabases)],
+        ["Duplicates removed", String(p.duplicatesRemoved)],
+        ["Records after deduplication", p.recordsAfterDeduplication === null ? "N/A" : String(p.recordsAfterDeduplication)],
+        ["Records screened (Stage A · title & abstract)", String(p.recordsScreened)],
+        ["Records excluded at Stage A", String(p.recordsExcludedAtTitleAbstract)],
+        ["Reports sought for retrieval", String(p.reportsSought)],
+        ["Reports not retrieved", p.reportsNotRetrieved === null ? "Not recorded" : String(p.reportsNotRetrieved)],
+        ["Reports assessed (Stage B · full text)", String(p.reportsAssessed)],
+        ["Reports excluded at Stage B", String(p.reportsExcludedAtFullText)],
+        ["Studies included in review", String(p.studiesIncluded)],
+      ],
+    ));
+  }
+
+  // Selected computed analytics tables (Booktabs style)
+  for (const { table, label } of tables) {
+    const { headers, rows } = getTableGrid(table);
+    tableCounter += 1;
+    children.push(tableCaption(tableCounter, `${label}.`));
+    if (headers.length) {
+      children.push(buildBooktabsTable(headers, rows));
+    } else {
+      children.push(new Paragraph({
+        spacing: { after: 100 },
+        children: [new TextRun({ text: "[No tabular data supplied by the computed analytics artifact.]", font: DOC_FONT, size: 20, italics: true, color: "64748B" })],
+      }));
+    }
+  }
+
+  // Embedded High-DPI Figures (PNG via offscreen SVG/Canvas at 2x resolution)
+  if (snapshot) {
+    const [prismaPng, annualPng] = await Promise.all([
+      renderPrismaFlowPng(snapshot),
+      renderAnnualTrendPng(snapshot),
+    ]);
+    if (prismaPng) {
+      children.push(new Paragraph({
+        alignment: AlignmentType.CENTER,
+        keepNext: true,
+        spacing: { before: 240, after: 40 },
+        children: [
+          new ImageRun({
+            data: prismaPng.data,
+            transformation: { width: prismaPng.width, height: prismaPng.height },
+            type: "png",
+          }),
+        ],
+      }));
+      children.push(figureCaption(1, "PRISMA 2020 study identification, screening, and inclusion flow diagram."));
+    }
+    if (annualPng) {
+      children.push(new Paragraph({
+        alignment: AlignmentType.CENTER,
+        keepNext: true,
+        spacing: { before: 200, after: 40 },
+        children: [
+          new ImageRun({
+            data: annualPng.data,
+            transformation: { width: annualPng.width, height: annualPng.height },
+            type: "png",
+          }),
+        ],
+      }));
+      children.push(figureCaption(2, "Annual distribution of included studies."));
+    }
+  }
+
+  // Appendix: Threats to Validity & AI-Use Ethics Disclosure
+  children.push(sectionHeading("Appendix. Threats to Validity & AI-Use Ethics Disclosure"));
+  for (const line of appendix.split(/\r?\n/)) {
+    children.push(new Paragraph({
+      spacing: { after: 75, line: 276 },
+      children: [new TextRun({ text: line || " ", font: DOC_FONT, size: 22, color: "1E293B" })],
+    }));
+  }
+
+  // Alphabetically sorted References section with full DOIs
+  children.push(sectionHeading("References"));
+  const references = [...new Map(evidence.map(({ paper, citeKey }) => [paper.id, { paper, citeKey }])).values()]
+    .sort((a, b) => {
+      const nameA = (a.paper.authors?.[0] ?? a.paper.title).toLowerCase();
+      const nameB = (b.paper.authors?.[0] ?? b.paper.title).toLowerCase();
+      return nameA.localeCompare(nameB) || (a.paper.year ?? 0) - (b.paper.year ?? 0);
+    });
+
+  if (references.length) {
+    for (const { paper } of references) {
+      const doiClean = paper.doi?.trim()
+        ? (paper.doi.trim().startsWith("http") ? paper.doi.trim() : `https://doi.org/${paper.doi.trim()}`)
+        : "";
+      const refText = `${formatAuthorShort(paper.authors)}${paper.year ? ` (${paper.year})` : " (n.d.)"}. ${paper.title}.${paper.venue ? ` ${paper.venue}.` : ""}${doiClean ? ` ${doiClean}` : ""}`;
+      children.push(new Paragraph({
+        indent: { left: 360, hanging: 360 },
+        spacing: { after: 80, line: 268 },
+        children: [new TextRun({ text: refText, font: DOC_FONT, size: 20, color: "1E293B" })],
+      }));
+    }
+  } else {
+    children.push(new Paragraph({
+      children: [new TextRun({ text: "No selected verified sources.", font: DOC_FONT, size: 20, italics: true, color: "64748B" })],
+    }));
+  }
+
+  return Packer.toBlob(new Document({
+    styles: {
+      default: {
+        document: {
+          run: { font: DOC_FONT, size: 22, color: "1E293B" },
+          paragraph: { spacing: { line: 276 } },
+        },
+      },
+    },
+    sections: [{
+      properties: {
+        page: {
+          margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 },
+        },
+      },
+      headers: {
+        default: new Header({
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.RIGHT,
+              children: [new TextRun({ text: manuscriptTitle.slice(0, 72), font: DOC_FONT, size: 18, italics: true, color: "64748B" })],
+            }),
+          ],
+        }),
+      },
+      footers: {
+        default: new Footer({
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              children: [
+                new TextRun({ text: "Page ", font: DOC_FONT, size: 18, color: "64748B" }),
+                new TextRun({ children: [PageNumber.CURRENT], font: DOC_FONT, size: 18, color: "64748B" }),
+                new TextRun({ text: " of ", font: DOC_FONT, size: 18, color: "64748B" }),
+                new TextRun({ children: [PageNumber.TOTAL_PAGES], font: DOC_FONT, size: 18, color: "64748B" }),
+              ],
+            }),
+          ],
+        }),
+      },
+      children,
+    }],
+  }));
 }
 
 export function buildWorkbook(tables: AnalyticsTable[]): Blob {
@@ -286,10 +585,6 @@ export function downloadBlob(blob: Blob, filename: string): void {
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function toParagraphs(text: string): Paragraph[] {
-  return text.split(/\r?\n/).map((line) => new Paragraph(line || " "));
 }
 
 function escapeMarkdownCell(value: string): string {

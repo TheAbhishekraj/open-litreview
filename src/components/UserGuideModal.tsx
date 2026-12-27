@@ -1,18 +1,23 @@
+import { useState } from "react";
 import {
   BarChart3,
   ClipboardList,
   Cloud,
+  Download,
   FileCheck2,
   FileSearch,
   FlaskConical,
   KeyRound,
   Layers3,
+  LoaderCircle,
   LockKeyhole,
   PencilLine,
   ShieldCheck,
   Sparkles,
   X,
 } from "lucide-react";
+import { logActivity } from "../lib/activityLog";
+import { downloadUserGuideDocx } from "../lib/exportUserGuide";
 
 const guideStages = [
   {
@@ -85,6 +90,20 @@ export default function UserGuideModal({
   onLoadDemo,
   demoLoading = false,
 }: UserGuideModalProps) {
+  const [downloadingManual, setDownloadingManual] = useState(false);
+
+  async function handleDownloadManual() {
+    setDownloadingManual(true);
+    try {
+      await downloadUserGuideDocx();
+      logActivity("success", "Downloaded OpenLitReview User Manual (.docx).");
+    } catch (error) {
+      logActivity("error", `Could not generate User Manual (.docx): ${error instanceof Error ? error.message : "Unknown error"}`);
+    } finally {
+      setDownloadingManual(false);
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 grid place-items-center bg-slate-950/45 p-4 backdrop-blur-sm"
@@ -184,18 +203,29 @@ export default function UserGuideModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/80 px-6 py-4 sm:px-7">
-          <button
-            className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-all duration-200 hover:brightness-105 disabled:opacity-50"
-            disabled={demoLoading}
-            onClick={() => {
-              onLoadDemo();
-              onClose();
-            }}
-            type="button"
-          >
-            <Sparkles size={14} />
-            {demoLoading ? "Loading demo…" : "Launch 5-Paper Demo"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-all duration-200 hover:brightness-105 disabled:opacity-50"
+              disabled={demoLoading}
+              onClick={() => {
+                onLoadDemo();
+                onClose();
+              }}
+              type="button"
+            >
+              <Sparkles size={14} />
+              {demoLoading ? "Loading demo…" : "Launch 5-Paper Demo"}
+            </button>
+            <button
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50"
+              disabled={downloadingManual}
+              onClick={() => void handleDownloadManual()}
+              type="button"
+            >
+              {downloadingManual ? <LoaderCircle size={14} className="animate-spin" /> : <Download size={14} />}
+              {downloadingManual ? "Generating…" : "Download User Manual (.docx)"}
+            </button>
+          </div>
           <button
             className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
             onClick={onClose}

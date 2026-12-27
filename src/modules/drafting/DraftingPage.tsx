@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, Download, FileText, LoaderCircle, Sparkles } from "lucide-react";
+import { AlertCircle, Download, FileCode2, FileText, LoaderCircle, Sparkles } from "lucide-react";
 import type { ProtocolRecord } from "../../db/schema";
+import { logActivity } from "../../lib/activityLog";
 import { draftGroundedSection } from "../../lib/llm";
+import { buildDeterministicDraft } from "./deterministicDraft";
 import {
   draftingSections,
   inspectDraftIntegrity,
@@ -240,6 +242,21 @@ export default function DraftingPage({ projectId, protocol }: DraftingPageProps)
     }
   }
 
+  function assembleDeterministicDraft() {
+    setError("");
+    setNotice("");
+    const assembled = buildDeterministicDraft({
+      protocol,
+      snapshot,
+      selectedEvidence,
+      selectedTables,
+      selectedFigures,
+    });
+    setDraft(assembled);
+    logActivity("success", `Auto-assembled deterministic PRISMA 2020 draft (${selectedEvidence.length} evidence rows).`);
+    setNotice("Deterministic PRISMA 2020 draft assembled locally (no AI key required). Word (.docx), Markdown, and LaTeX + BibTeX exports are now ready.");
+  }
+
   function downloadMarkdown() {
     downloadBlob(
       new Blob([buildMarkdownExport(draft, selectedTables, appendix, selectedEvidence)], { type: "text/markdown;charset=utf-8" }),
@@ -257,7 +274,16 @@ export default function DraftingPage({ projectId, protocol }: DraftingPageProps)
     setExporting(true);
     setError("");
     try {
-      downloadBlob(await buildWordExport(draft, selectedTables, appendix, selectedEvidence), "review.docx");
+      downloadBlob(
+        await buildWordExport(draft, selectedTables, appendix, selectedEvidence, {
+          protocol,
+          snapshot,
+          title: protocol?.problemStatement
+            ? `Systematic Review: ${protocol.problemStatement.slice(0, 72)}`
+            : "Systematic Literature Review Manuscript",
+        }),
+        "review.docx",
+      );
     } catch (exportError) {
       setError(errorMessage(exportError, "Could not create the Word document."));
     } finally {
@@ -328,15 +354,27 @@ export default function DraftingPage({ projectId, protocol }: DraftingPageProps)
                   {draftingSections.map((item) => <option key={item} value={item}>{item}</option>)}
                 </select>
               </label>
-              <button
-                type="button"
-                onClick={() => void generateDraft()}
-                disabled={generating || !hasGroundingInputs}
-                className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {generating ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                {generating ? "Drafting…" : "Draft section"}
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={assembleDeterministicDraft}
+                  title="Assemble a complete structured PRISMA 2020 draft from local records with zero AI/LLM calls"
+                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100"
+                >
+                  <FileCode2 className="h-4 w-4" />
+                  Auto-Assemble Draft (No AI)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void generateDraft()}
+                  disabled={generating || !hasGroundingInputs}
+                  title={!hasGroundingInputs ? "Select at least one verified evidence row or computed table first" : "Generate a section using your configured BYOK AI provider"}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {generating ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                  {generating ? "Drafting…" : "Draft section"}
+                </button>
+              </div>
             </div>
 
             {!workspace?.verifiedEvidence.length && !selectedTables.length && (
